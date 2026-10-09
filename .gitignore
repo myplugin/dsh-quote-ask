@@ -1,0 +1,13 @@
+# 依赖（插件本身零依赖，测试依赖装在临时目录，不在这里）
+node_modules/
+
+# 生成物：预览页 / 截图（用 tools/check.mjs 或各插件的 test/preview.mjs 随时重新生成）
+**/shots/
+**/shot-*.png
+**/preview-*.html
+**/icon-sheet.html
+**/layout-check.html
+
+# 编辑器 / 系统
+.DS_Store
+Thumbs.db

@@ -1,0 +1,592 @@
+// Client 半边冒烟测试：真 React 18 + jsdom 渲染输入框上方的待发送条，并把发送注入、哨兵、
+// Markdown 拼装、选区浮层真跑一遍。依赖装在临时目录，不装进本仓库。
+// 跑法：QUOTEASK_TEST_DEPS=<dir with react/react-dom/jsdom> node test/client-smoke.mjs
+//       默认 %LOCALAPPDATA%/Temp/quoteask-react
+//
+// 极简版的三条硬要求，这里逐条锁住：
+//   · 浮层只有一行：一个 input + 一个 button，没有其它可见文字（不显示原文/标签/提示）
+//   · 待发送区折叠态只显示最新一条追问 + 数量，点开才看全部
+//   · 消息格式是 Markdown（引用 N：+ 代码块 + 追问：），不再覆盖 conversation.chat.node
+import path from 'node:path'
+import assert from 'node:assert'
+import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
+
+const DEPS = process.env.QUOTEASK_TEST_DEPS || path.join(process.env.LOCALAPPDATA || '', 'Temp', 'quoteask-react')
+const req = createRequire(path.join(DEPS, 'package.json'))
+const React = req('react')
+const { createRoot } = req('react-dom/client')
+const { JSDOM } = req('jsdom')
+const act = React.act
+const h = React.createElement
+
+const SESSION = 'sess-quote-ask'
+const OTHER = 'sess-other'
+
+// ---- 假的浏览器环境 --------------------------------------------------------------
+
+const dom = new JSDOM(
+  `<!doctype html><html lang="zh-CN"><body>
+     <div data-conversation-scroll id="scroll">
+       <div data-chat-flow-kind="assistant-step" id="step1"><p id="p1">这是助手回复里的一段话，可以选中它提问。</p></div>
+       <div data-chat-flow-kind="assistant-step" id="step2">
+         <div data-variant="think" id="think1"><p id="thinkp">思考过程里的文字</p></div>
+         <p id="p2">正式回复的文字。</p>
+       </div>
+       <div data-chat-flow-kind="user-step" id="step3"><p id="p3">用户自己说的话</p></div>
+     </div>
+     <div data-composer-card id="composer">
+       <div contenteditable="true" data-lexical-editor="true" id="ed"></div>
+       <button type="button" id="attachBtn" aria-label="附件"><svg viewBox="0 0 16 16"><path d="M2 12L12 2"></path></svg></button>
+       <button type="button" id="sendBtn" aria-label="发送"><svg viewBox="0 0 16 16"><path d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z"></path></svg></button>
+     </div>
+     <div id="root"></div>
+   </body></html>`,
+  { url: 'http://127.0.0.1:3080/', pretendToBeVisual: true }
+)
+globalThis.window = dom.window
+globalThis.document = dom.window.document
+Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true })
+globalThis.requestAnimationFrame = dom.window.requestAnimationFrame.bind(dom.window)
+globalThis.cancelAnimationFrame = dom.window.cancelAnimationFrame.bind(dom.window)
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+// React dev 的 input 值 polyfill 在 jsdom 里调 IE 专用的 detachEvent/attachEvent，真浏览器都有，
+// 这里打两个空函数免得每个聚焦 input 的事件都刷一屏 TypeError 噪音（断言不受影响）。
+for (const k of ['attachEvent', 'detachEvent']) {
+  if (typeof dom.window.Element.prototype[k] !== 'function') {
+    dom.window.Element.prototype[k] = function () {}
+  }
+}
+
+// ---- 加载 client 半边（ModuleLoader bundle）--------------------------------------
+
+let bundle = null
+dom.window.__ModuleLoader__ = { load(opts) { bundle = opts } }
+await import(pathToFileURL(path.join(import.meta.dirname, '..', 'src', 'client.js')).href)
+assert.ok(bundle && typeof bundle.factory === 'function', 'window.__ModuleLoader__.load 没有被调用')
+assert.strictEqual(bundle.id, 'dsh-quote-ask')
+
+const mod = bundle.factory((name) => (name === 'react' ? React : req(name)))
+assert.strictEqual(typeof mod.apply, 'function')
+assert.deepStrictEqual(mod.inject, ['slots'])
+const T = mod.__test
+assert.ok(T && typeof T.compose === 'function' && typeof T.summaryOf === 'function', '应导出纯函数供单测')
+
+// ---- 1. 消息格式：Markdown（引用 N：+ 代码块 + 追问：）------------------------------
+
+const items = [
+  { id: 'a', quoted: '第一段被引用的原文', ask: '这句里的「它」指什么？' },
+  { id: 'b', quoted: '第二段 <带尖括号> & 和与号', ask: '' },
+]
+const composed = T.compose('这是我的正文', items)
+assert.ok(composed.startsWith('引用 1：\n```\n'), '第一条必须是「引用 1：」+ 代码块：' + JSON.stringify(composed.slice(0, 30)))
+assert.ok(composed.includes('引用 2：'), '多条按序号排')
+assert.ok(composed.endsWith('这是我的正文'), '正文跟在引用后面')
+assert.strictEqual((composed.match(/```/g) || []).length, 4, '两条各一对代码块围栏')
+assert.strictEqual((composed.match(/追问：/g) || []).length, 1, '没写追问的条目不写「追问：」')
+assert.ok(composed.includes('追问：这句里的「它」指什么？'), '追问紧跟代码块')
+assert.ok(composed.includes('第二段 <带尖括号> & 和与号'), 'Markdown 不做转义，原文原样进代码块')
+// 只有引用、没打字
+const onlyQuotes = T.compose('', items)
+assert.ok(onlyQuotes.endsWith('```'), '没有正文时消息以代码块收尾：' + JSON.stringify(onlyQuotes.slice(-8)))
+assert.strictEqual(T.compose(T.withSentinel(''), items), onlyQuotes, '哨兵必须在组块时被剥掉')
+assert.strictEqual(T.stripSentinel('abc' + T.sentinel), 'abc')
+assert.strictEqual(T.compose('原文', []), '原文', '没有引用时草稿原样返回')
+// 原文自己带三反引号 → 围栏退化成四个，免得代码块被截断
+const nested = T.composeItem({ quoted: 'a\n```\nb', ask: '' }, 0)
+assert.ok(nested.includes('````'), '原文含 ``` 时要用四反引号围栏：' + JSON.stringify(nested))
+// 列表条目的展示文案
+assert.strictEqual(T.summaryOf(items[0]), '这句里的「它」指什么？', '有追问就显示追问')
+assert.strictEqual(T.summaryOf(items[1]), '第二段 <带尖括号> & 和与号', '没追问就退回原文摘要')
+assert.strictEqual(T.summaryOf({ quoted: '多\n行\n原文', ask: '' }), '多 行 原文', '摘要把换行折成空格')
+
+// ---- 2. store：按会话隔离 ------------------------------------------------------------------
+
+T.store.add(SESSION, '甲', '问题甲')
+T.store.add(OTHER, '乙', '')
+assert.strictEqual(T.store.items(SESSION).length, 1)
+assert.strictEqual(T.store.items(OTHER).length, 1, '不同会话各存各的')
+T.store.remove(OTHER, T.store.items(OTHER)[0].id)
+assert.strictEqual(T.store.items(OTHER).length, 0)
+assert.strictEqual(T.store.items(SESSION).length, 1, '删别的不该影响本会话')
+T.store.clear(SESSION)
+assert.strictEqual(T.store.items(SESSION).length, 0)
+
+// ---- 3. apply：只注册 dock 一个槽位（不再覆盖 chat.node）-----------------------------------
+
+const registered = {}
+const slots = {
+  inject(name, cb) {
+    const r = cb()
+    registered[name] = registered[name] || []
+    registered[name].push(r)
+  },
+  register(meta, Comp) {
+    return { meta, Comp }
+  },
+}
+const cleanups = []
+mod.apply({
+  slots,
+  effect(fn, label) {
+    const c = fn()
+    cleanups.push({ label, c })
+    return () => {}
+  },
+})
+assert.deepStrictEqual(Object.keys(registered), ['conversation.input.dock'], '只应注册输入框上方的 dock')
+assert.strictEqual(registered['conversation.input.dock'][0].meta.id, 'quote-ask-dock')
+assert.ok(cleanups.length >= 2, '样式与选区监听都要挂 effect 以便卸载')
+const css = document.getElementById('dsh-quote-ask-style').textContent
+assert.ok(css.includes('.qa-dock{position:relative'), 'dock 自身不占高度')
+assert.ok(css.includes('min(calc(100% - 2 * var(--dsh-composer-side-clearance,16px))'), 'dock 宽度按卡片的算术对齐')
+assert.ok(css.includes('var(--dsw-alias-'), '颜色全部走 dsh 主题变量')
+assert.ok(!/#fff\b/.test(css.replace(/var\([^)]*\)/g, '')), '不该有硬编码的白色（深色主题会瞎）')
+assert.ok(!css.includes('.qa-bubble'), '不再有覆盖消息气泡的样式残留')
+assert.ok(document.getElementById('dsh-quote-ask-popup-style'), '选区浮层样式要注入')
+
+const Dock = registered['conversation.input.dock'][0].Comp
+
+// ---- 4. dock 折叠态：空列表不渲染；有列表 → 最新追问 + 数量 -------------------------------
+
+const setDrafts = []
+const submits = []
+const inputActions = {
+  setDraft: (t) => setDrafts.push(t),
+  submit: () => submits.push('original'),
+}
+const props = {
+  sessionId: SESSION,
+  inputActions,
+  useInput: (sel) => sel({ draft: '', phase: 'plain' }),
+}
+const root = createRoot(document.getElementById('root'))
+const click = (el) => el.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+const q = (sel) => document.querySelector(sel)
+const qa = (sel) => Array.from(document.querySelectorAll(sel))
+const ed = document.getElementById('ed')
+const sendBtn = document.getElementById('sendBtn')
+const attachBtn = document.getElementById('attachBtn')
+
+await act(async () => {
+  root.render(h('div', null, h(Dock, props)))
+})
+assert.strictEqual(q('.qa-dock'), null, '没有待发送引用时不应渲染任何东西')
+
+await act(async () => {
+  T.store.add(SESSION, '这是被引用的第一段', '第一段什么意思？')
+})
+assert.ok(q('.qa-dock'), '有引用时应渲染待发送条')
+assert.strictEqual(q('.qa-toggle-text').textContent, '第一段什么意思？', '折叠态显示最新那条追问')
+assert.strictEqual(q('.qa-count').textContent, '1', '旁边要有数量')
+assert.strictEqual(q('.qa-list'), null, '折叠态不列明细')
+
+await act(async () => {
+  T.store.add(SESSION, '第二段原文', '那第二段呢？')
+})
+assert.strictEqual(q('.qa-count').textContent, '2', '数量要跟着涨')
+assert.strictEqual(q('.qa-toggle-text').textContent, '那第二段呢？', '显示最新那条（第 2 条）')
+
+assert.ok(qa('.qa-ico').length >= 1, '图标是自绘 SVG')
+assert.strictEqual(q('.qa-ico').getAttribute('stroke'), 'currentColor', '图标跟随主题色')
+assert.ok(!/[\u{1F300}-\u{1FAFF}\u2700-\u27BF]/u.test(document.body.textContent), '界面里不应出现 emoji 图标')
+assert.ok(q('.qa-toggle').getAttribute('title').includes('随消息'), '悬停提示应说明发送行为')
+assert.ok(setDrafts.includes(T.sentinel), '空草稿 + 有引用时应写入哨兵，让发送按钮可用：' + JSON.stringify(setDrafts))
+
+// ---- 5. 点开 → 全部条目、单条删、全部清空 -------------------------------------------------
+
+await act(async () => {
+  click(q('.qa-toggle'))
+})
+assert.ok(q('.qa-list'), '点一下应展开全部')
+assert.strictEqual(qa('.qa-row').length, 2)
+assert.strictEqual(qa('.qa-row-ask')[0].textContent, '第一段什么意思？')
+assert.strictEqual(qa('.qa-row-quoted')[0].textContent, '这是被引用的第一段', '展开后能看到对应的原文摘要')
+assert.strictEqual(q('.qa-toggle').getAttribute('aria-expanded'), 'true', '展开状态要能被读屏软件读到')
+assert.ok(q('.qa-clear-all'), '展开后有全部清空')
+
+await act(async () => {
+  click(qa('.qa-row-remove')[0])
+})
+assert.strictEqual(T.store.items(SESSION).length, 1, '单条删除生效')
+assert.strictEqual(T.store.items(SESSION)[0].ask, '那第二段呢？', '删掉的是被点的那条')
+assert.strictEqual(q('.qa-toggle-text').textContent, '那第二段呢？', '删完仍显示剩下的最新一条')
+
+await act(async () => {
+  click(q('.qa-toggle'))
+})
+assert.strictEqual(q('.qa-list'), null, '再点一下收起')
+
+// ---- 5b. 点追问文字 → 原地改，回车保存、Esc 取消 ------------------------------------------
+
+await act(async () => {
+  T.store.clear(SESSION) // 上一组删到只剩一条，这里重新铺两条专供编辑
+  T.store.add(SESSION, '这是被引用的第一段', '第一段什么意思？')
+  T.store.add(SESSION, '第二段原文', '那第二段呢？')
+})
+await act(async () => {
+  click(q('.qa-toggle'))
+})
+assert.strictEqual(qa('.qa-row').length, 2)
+setDrafts.length = 0 // 后面断言“编辑回车不触发注入”，先清零前面攒下的哨兵写入
+await act(async () => {
+  click(qa('.qa-row-ask')[0])
+})
+const editInput = q('.qa-row-edit')
+assert.ok(editInput, '点追问文字应变出编辑框')
+assert.strictEqual(editInput.tagName, 'TEXTAREA', '长追问用多行编辑框，不再是单行 input')
+assert.strictEqual(editInput.value, '第一段什么意思？', '编辑框里是原来的追问')
+assert.strictEqual(editInput.getAttribute('rows'), '1', 'jsdom 无布局量不到高度，兜底 1 行（真浏览器按预览行数）')
+assert.strictEqual(qa('.qa-row-ask').length, 1, '编辑中的那条文字变编辑框，只剩另一条是文字')
+// Shift+回车是换行，不保存不退出
+editInput.value = '第一行\n第二行'
+await act(async () => {
+  editInput.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, shiftKey: true }))
+})
+assert.ok(q('.qa-row-edit'), 'Shift+回车换行，不应退出编辑')
+assert.strictEqual(T.store.items(SESSION)[0].ask, '第一段什么意思？', '换行时 store 不动')
+// Esc 取消：store 不动
+await act(async () => {
+  editInput.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+})
+assert.strictEqual(q('.qa-row-edit'), null, 'Esc 应退出编辑')
+assert.strictEqual(T.store.items(SESSION)[0].ask, '第一段什么意思？', 'Esc 取消后原文案不动')
+// 回车保存：store 更新，折叠条不受影响（改的不是最新一条）
+await act(async () => {
+  click(qa('.qa-row-ask')[0])
+})
+const editInput2 = q('.qa-row-edit')
+assert.ok(editInput2, '应能再次进入编辑')
+editInput2.value = '第一段到底什么意思？'
+await act(async () => {
+  editInput2.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+})
+assert.strictEqual(q('.qa-row-edit'), null, '回车应退出编辑')
+assert.strictEqual(T.store.items(SESSION)[0].ask, '第一段到底什么意思？', '回车保存新文案')
+assert.strictEqual(qa('.qa-row-ask')[0].textContent, '第一段到底什么意思？', '行内显示同步更新')
+assert.strictEqual(q('.qa-toggle-text').textContent, '那第二段呢？', '改的不是最新一条，折叠条不动')
+// 改最新一条，折叠条跟着变
+await act(async () => {
+  click(qa('.qa-row-ask')[1])
+})
+const editInput3 = q('.qa-row-edit')
+editInput3.value = '第二段又是什么意思？'
+await act(async () => {
+  editInput3.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+})
+assert.strictEqual(q('.qa-toggle-text').textContent, '第二段又是什么意思？', '改最新一条，折叠条同步')
+// 编辑中按回车不能误触发送注入（编辑框是普通 input，不在 Lexical 编辑器里）
+assert.strictEqual(setDrafts.length, 0, '编辑框回车只保存，不应触发发送注入')
+await act(async () => {
+  click(q('.qa-toggle'))
+})
+
+// ---- 6. 发送注入：submit 被包装，草稿在提交前才被拼上 Markdown ----------------------------
+
+await act(async () => {
+  T.store.clear(SESSION) // 上一组剩了一条，这里要从干净状态验注入
+})
+await act(async () => {
+  T.store.add(SESSION, '要追问的原文', '怎么做？')
+})
+setDrafts.length = 0
+submits.length = 0
+const withDraft = Object.assign({}, props, { useInput: (sel) => sel({ draft: '我的正文', phase: 'plain' }) })
+await act(async () => {
+  root.render(h('div', null, h(Dock, withDraft)))
+})
+await act(async () => {
+  inputActions.submit()
+  await new Promise((r) => setTimeout(r, 0))
+})
+assert.strictEqual(setDrafts.length, 1, '提交前应把带引用的草稿写回输入框，实际 ' + setDrafts.length + ' 次')
+assert.ok(setDrafts[0].includes('引用 1：\n```\n要追问的原文\n```'), '写回的是 Markdown 引用块：' + JSON.stringify(setDrafts[0]))
+assert.ok(setDrafts[0].endsWith('我的正文'), '正文要留在消息里：' + setDrafts[0])
+assert.strictEqual(T.store.items(SESSION).length, 0, '注入后待发送列表清空')
+assert.deepStrictEqual(submits, ['original'], '宿主原本的提交仍要被执行')
+
+// ---- 6b. 回车捕获：真实 composer 是 Lexical contenteditable（旧代码按 TEXTAREA 判，线上永远不触发）
+
+await act(async () => {
+  T.store.add(SESSION, '回车注入的原文', '回车能带上吗？')
+})
+setDrafts.length = 0
+await act(async () => {
+  root.render(h('div', null, h(Dock, Object.assign({}, props, { useInput: (sel) => sel({ draft: '正文', phase: 'plain' }) }))))
+})
+await act(async () => {
+  ed.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+})
+assert.strictEqual(setDrafts.length, 1, '编辑器里回车应触发注入，实际 ' + setDrafts.length + ' 次')
+assert.ok(setDrafts[0].includes('引用 1：\n```\n回车注入的原文\n```'), '注入的是 Markdown 引用块：' + JSON.stringify(setDrafts[0]))
+assert.ok(setDrafts[0].endsWith('正文'), '正文保留')
+assert.strictEqual(T.store.items(SESSION).length, 0, '注入后待发送列表清空')
+
+// Shift+Enter（换行）、IME 组合中、Alt+Enter 都不该注入
+await act(async () => {
+  T.store.add(SESSION, '换行不该注入', '嗯？')
+})
+setDrafts.length = 0
+await act(async () => {
+  ed.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, shiftKey: true }))
+  ed.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, altKey: true }))
+})
+assert.strictEqual(setDrafts.length, 0, 'Shift/Alt+Enter 不该注入')
+assert.strictEqual(T.store.items(SESSION).length, 1, '引用必须留着')
+try {
+  await act(async () => {
+    ed.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }))
+  })
+  assert.strictEqual(setDrafts.length, 0, 'IME 组合中的回车（候选字上屏）不该注入')
+} catch (e) {
+  // jsdom 若不支持 isComposing 初始化则跳过这一断言
+}
+assert.strictEqual(T.store.items(SESSION).length, 1, '引用必须留着')
+// Ctrl+Enter 也是提交（accelerated），要注入
+await act(async () => {
+  ed.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ctrlKey: true }))
+})
+assert.strictEqual(setDrafts.length, 1, 'Ctrl+Enter 提交同样要注入')
+assert.strictEqual(T.store.items(SESSION).length, 0)
+
+// ---- 6c. 发送按钮点击捕获：按钮走 keyboard.submit，不经过 inputActions.submit 包装
+
+await act(async () => {
+  T.store.add(SESSION, '按钮注入的原文', '按钮能带上吗？')
+})
+setDrafts.length = 0
+submits.length = 0
+await act(async () => {
+  root.render(h('div', null, h(Dock, Object.assign({}, props, { useInput: (sel) => sel({ draft: '正文2', phase: 'plain' }) }))))
+})
+await act(async () => {
+  click(sendBtn)
+})
+assert.strictEqual(setDrafts.length, 1, '点发送按钮应触发注入，实际 ' + setDrafts.length + ' 次')
+assert.ok(setDrafts[0].includes('按钮注入的原文'), '引用块写进草稿：' + JSON.stringify(setDrafts[0]))
+assert.strictEqual(T.store.items(SESSION).length, 0, '注入后待发送列表清空')
+
+// 附件/命令等别的按钮点了不该注入；禁用的发送按钮点了也不该注入
+await act(async () => {
+  T.store.add(SESSION, '留着别动', '嗯？')
+})
+setDrafts.length = 0
+await act(async () => {
+  click(attachBtn)
+})
+assert.strictEqual(setDrafts.length, 0, '点附件按钮不该注入')
+assert.strictEqual(T.store.items(SESSION).length, 1, '引用必须留着')
+sendBtn.disabled = true
+await act(async () => {
+  click(sendBtn)
+})
+assert.strictEqual(setDrafts.length, 0, '禁用的发送按钮不该注入')
+sendBtn.disabled = false
+await act(async () => {
+  T.store.clear(SESSION)
+})
+
+// ---- 7. agent 正在跑（queue/steer）时不注入，引用留着不丢 --------------------------------
+
+await act(async () => {
+  T.store.add(SESSION, '运行中选的原文', '等我')
+})
+await act(async () => {
+  root.render(h('div', null, h(Dock, Object.assign({}, props, { useInput: (sel) => sel({ draft: '排队中的话', phase: 'queue' }) }))))
+})
+setDrafts.length = 0
+submits.length = 0
+await act(async () => {
+  inputActions.submit()
+  await new Promise((r) => setTimeout(r, 0))
+})
+assert.strictEqual(setDrafts.length, 0, 'queue 状态下不该写草稿（那条通道会丢块）')
+assert.strictEqual(T.store.items(SESSION).length, 1, '引用必须留着，等下一条空闲消息带走')
+assert.deepStrictEqual(submits, ['original'], '原提交照常执行')
+assert.ok(q('.qa-toggle').getAttribute('title').includes('运行中'), 'busy 时提示要说明引用什么时候发出去')
+await act(async () => {
+  T.store.clear(SESSION)
+})
+
+// ---- 8. 选区浮层：只有一行（input + button），只在 AI 正式输出里触发 ----------------------
+
+function fakeSelection(node, text, rect) {
+  const range = {
+    commonAncestorContainer: node,
+    startContainer: node,
+    getBoundingClientRect: () => rect,
+    getClientRects: () => [rect],
+    intersectsNode: (n) => n.contains(node),
+    cloneRange: () => range,
+  }
+  return {
+    isCollapsed: false,
+    rangeCount: 1,
+    toString: () => text,
+    removeAllRanges: () => {},
+    getRangeAt: () => range,
+  }
+}
+const rect = { left: 100, top: 300, right: 400, bottom: 320, width: 300, height: 20 }
+const stepP = document.getElementById('p1')
+const thinkP = document.getElementById('thinkp')
+const userP = document.getElementById('p3')
+
+// 回到有会话 id 的渲染（浮层的加入按钮要写进当前会话）
+await act(async () => {
+  root.render(h('div', null, h(Dock, props)))
+})
+
+async function fireSelection(node, text) {
+  dom.window.getSelection = () => fakeSelection(node, text, rect)
+  await act(async () => {
+    document.dispatchEvent(new dom.window.MouseEvent('pointerup', { bubbles: true }))
+    await new Promise((r) => setTimeout(r, 40))
+  })
+}
+
+await fireSelection(stepP.firstChild, '助手回复里的一段话')
+// 第一段：只出小图标，不出输入框，不抢焦点，不碰选区
+const trigger = document.getElementById('dsh-quote-ask-popup-trigger')
+assert.ok(trigger, 'AI 正式回复里选中文字应先出一个小图标')
+assert.strictEqual(trigger.tagName, 'BUTTON', '小图标是个按钮')
+assert.strictEqual(document.getElementById('dsh-quote-ask-popup'), null, '没点图标之前不该出输入框')
+assert.strictEqual(document.getElementById('dsh-quote-ask-popup-hl'), null, '没点图标之前不该画高亮')
+assert.strictEqual(trigger.textContent.trim(), '', '小图标里只有 SVG，没有文字')
+assert.ok(trigger.querySelector('svg'), '小图标用自绘 SVG')
+assert.strictEqual(document.activeElement, document.body, '小图标不能抢焦点（否则 Ctrl+C 就断了）')
+
+// 右键流程（原生复制菜单）：pointerdown/up 都是 button 2，图标和选区都不该动
+await act(async () => {
+  stepP.dispatchEvent(new dom.window.MouseEvent('pointerdown', { bubbles: true, button: 2 }))
+  stepP.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true }))
+  stepP.dispatchEvent(new dom.window.MouseEvent('pointerup', { bubbles: true, button: 2 }))
+  await new Promise((r) => setTimeout(r, 40))
+})
+assert.ok(document.getElementById('dsh-quote-ask-popup-trigger'), '右键菜单流程不能把小图标弄掉')
+assert.strictEqual(document.getElementById('dsh-quote-ask-popup'), null, '右键不能误开输入框')
+
+// 点小图标 → 第二段：输入框 + 高亮
+await act(async () => {
+  click(document.getElementById('dsh-quote-ask-popup-trigger'))
+})
+const popup = document.getElementById('dsh-quote-ask-popup')
+assert.ok(popup, '点了小图标才出输入框')
+assert.strictEqual(popup.children.length, 2, '浮层里只该有输入框和按钮两个元素')
+assert.strictEqual(popup.children[0].tagName, 'INPUT', '第一个是单行输入框')
+assert.strictEqual(popup.children[0].type, 'text', '输入框必须是单行 input（不是 textarea）')
+assert.strictEqual(popup.children[1].tagName, 'BUTTON', '第二个是按钮')
+assert.strictEqual(popup.textContent.trim(), '', '除输入框和按钮外不该有任何可见文字（不显示原文/标签/提示）')
+assert.deepStrictEqual(
+  Array.from(popup.children).map((el) => el.tagName),
+  ['INPUT', 'BUTTON'],
+  '浮层里只有 input 和 button 这两个元素'
+)
+assert.strictEqual(popup.childNodes.length, 2, '除这两个元素外没有别的文本节点')
+assert.ok(!popup.innerHTML.includes('助手回复里的一段话'), '浮层里不复述原文')
+assert.strictEqual(popup.querySelector('input').value, '', '输入框默认是空的，不预填原文')
+assert.ok(popup.querySelector('.qa-popup-send svg'), '按钮用自绘 SVG 图标')
+assert.ok(
+  document.getElementById('dsh-quote-ask-popup-hl'),
+  '浮层打开时要有自绘的选区高亮（focus 输入框会收掉浏览器原选区，用户就看不出选了哪段）'
+)
+
+// 输入框内容超宽时它自己会滚动，那个 scroll 在 capture 阶段会流到 window 的监听上 —— 不能因此关浮层
+await act(async () => {
+  popup.querySelector('.qa-popup-input').dispatchEvent(new dom.window.Event('scroll'))
+  await new Promise((r) => setTimeout(r, 30))
+})
+assert.ok(document.getElementById('dsh-quote-ask-popup'), '输入框内部滚动不该关掉浮层')
+
+// 滚动：焦点在输入框上时浏览器已经把原选区收掉了（getSelection 变成 collapsed），
+// 浮层仍要靠自己留的那份 Range 跟着原文走 —— 不能因为"读不到选区"就关掉
+dom.window.getSelection = () => null
+await act(async () => {
+  document.getElementById('scroll').dispatchEvent(new dom.window.Event('scroll'))
+  await new Promise((r) => setTimeout(r, 30))
+})
+assert.ok(document.getElementById('dsh-quote-ask-popup'), '原选区被浏览器收掉后，滚动仍不该关掉浮层')
+assert.ok(document.getElementById('dsh-quote-ask-popup-hl'), '滚动后自绘高亮仍在')
+
+// 但原文被滚出视口就该收起（留着会变成"看不见却还聚焦"的幽灵浮层）
+Object.assign(rect, { top: -120, bottom: -100 })
+await act(async () => {
+  document.getElementById('scroll').dispatchEvent(new dom.window.Event('scroll'))
+  await new Promise((r) => setTimeout(r, 30))
+})
+assert.strictEqual(document.getElementById('dsh-quote-ask-popup'), null, '原文滚出视口后应收起浮层')
+Object.assign(rect, { top: 300, bottom: 320 })
+
+// 原文真的从文档里消失（消息重渲染 / 切会话）→ 这时才收起
+const stepParent = stepP.parentNode
+await act(async () => {
+  stepParent.removeChild(stepP)
+  document.getElementById('scroll').dispatchEvent(new dom.window.Event('scroll'))
+  await new Promise((r) => setTimeout(r, 30))
+})
+assert.strictEqual(document.getElementById('dsh-quote-ask-popup'), null, '原文从文档里消失后应收起浮层')
+assert.strictEqual(document.getElementById('dsh-quote-ask-popup-hl'), null, '高亮层要一起收掉')
+await act(async () => {
+  stepParent.appendChild(stepP) // 放回去，后面还要用它验重选
+})
+
+// 重选一次（上一段验证把浮层收掉了），点图标继续验回车加入
+await fireSelection(stepP.firstChild, '助手回复里的一段话')
+assert.ok(document.getElementById('dsh-quote-ask-popup-trigger'), '重选后小图标应再次出现')
+await act(async () => {
+  click(document.getElementById('dsh-quote-ask-popup-trigger'))
+})
+const popupAgain = document.getElementById('dsh-quote-ask-popup')
+assert.ok(popupAgain, '点了图标后输入框应出现')
+
+// 回车 → 加入待发送
+const popupInput = popupAgain.querySelector('.qa-popup-input')
+popupInput.value = '这段说的是什么？'
+await act(async () => {
+  popupInput.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+})
+assert.strictEqual(document.getElementById('dsh-quote-ask-popup'), null, '加入后浮层应关闭')
+assert.strictEqual(T.store.items(SESSION).length, 1)
+assert.strictEqual(T.store.items(SESSION)[0].quoted, '助手回复里的一段话')
+assert.strictEqual(T.store.items(SESSION)[0].ask, '这段说的是什么？')
+assert.ok(q('.qa-dock'), 'dock 应该跟着出现')
+assert.strictEqual(q('.qa-toggle-text').textContent, '这段说的是什么？')
+
+// Esc → 回到小图标，不加入（用户可能只是想先复制）
+await fireSelection(stepP.firstChild, '又选了一段')
+await act(async () => {
+  click(document.getElementById('dsh-quote-ask-popup-trigger'))
+})
+const popup2 = document.getElementById('dsh-quote-ask-popup')
+assert.ok(popup2, '点图标后输入框应出现')
+popup2
+  .querySelector('.qa-popup-input')
+  .dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+assert.strictEqual(document.getElementById('dsh-quote-ask-popup'), null, 'Esc 应关掉输入框')
+assert.ok(document.getElementById('dsh-quote-ask-popup-trigger'), 'Esc 后小图标应还在（回到第一段）')
+assert.strictEqual(T.store.items(SESSION).length, 1, 'Esc 不该加入条目')
+
+// 连续选多段（把三处不该触发的都锁死：小图标和输入框都不该出）
+await fireSelection(userP.firstChild, '用户说的话')
+assert.strictEqual(document.getElementById('dsh-quote-ask-popup-trigger'), null, '用户消息里选中不该出小图标')
+assert.strictEqual(document.getElementById('dsh-quote-ask-popup'), null, '用户消息里选中不该出输入框')
+await fireSelection(thinkP.firstChild, '思考里的字')
+assert.strictEqual(document.getElementById('dsh-quote-ask-popup-trigger'), null, '思考过程里选中不该出小图标')
+assert.strictEqual(document.getElementById('dsh-quote-ask-popup'), null, '思考过程里选中不该出输入框')
+await fireSelection(ed, '输入框里的字')
+assert.strictEqual(document.getElementById('dsh-quote-ask-popup-trigger'), null, '输入框里选中不该出小图标')
+assert.strictEqual(document.getElementById('dsh-quote-ask-popup'), null, '输入框里选中不该出输入框')
+
+// ---- 9. 卸载 ---------------------------------------------------------------------------
+
+dom.window.getSelection = () => null
+await act(async () => {
+  root.unmount()
+})
+for (const c of cleanups) if (typeof c.c === 'function') c.c()
+assert.strictEqual(document.getElementById('dsh-quote-ask-style'), null, '卸载后样式应被清掉')
+assert.strictEqual(document.getElementById('dsh-quote-ask-popup-style'), null, '卸载后浮层样式应被清掉')
+
+console.log(
+  '✅ quote-ask client 冒烟测试全部通过（12 组：Markdown 格式 / store 隔离 / 单槽位注册 / 折叠条 / 展开删改 / 原地改追问 / 发送注入 / 回车捕获 / 按钮捕获 / busy 不丢 / 一行浮层+选区高亮+滚动不误关 / 卸载）'
+)

@@ -1,0 +1,28 @@
+{
+  "name": "dsh-quote-ask",
+  "version": "0.1.0",
+  "description": "选中 AI 回复里的文字 → 针对这一段写追问 → 可连续选多段、各写各的 → 随主消息一次性发出；气泡里折叠成「引用追问 ×N」胶囊。纯前端，宿主半为空实现。",
+  "type": "module",
+  "license": "MIT",
+  "keywords": ["deepseek-harness", "dsh", "plugin", "quote", "annotation", "selection"],
+  "main": "src/index.js",
+  "scripts": {
+    "check": "node tools/check.mjs",
+    "deps": "node tools/check.mjs --deps-only"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./src/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": []
+    }
+  }
+}
