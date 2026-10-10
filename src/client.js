@@ -18,11 +18,10 @@
 //
 // ModuleLoader bundle 格式（与 dsh 自己的 client 包同格式），免构建。
 //
-// 两个刻意的设计选择（对着已发布插件的坑）：
+// 两个刻意的设计选择：
 //   1. 会话 id 不取 ctx.sessions.list.current（dsh 0.1.6-alpha.2 删了它，
-//      @changfenhuang/dsh-annotation 因此完全失效）——这里由 dock 的 props.sessionId 提供。
-//   2. composer 处于 queue/steer（agent 正在跑）时不注入，引用留在待发送区而不是静默丢掉
-//      （那是 dsh-annotation #61 的行为：消息发出去了，块没了）。
+//      依赖该字段的方案会随之失效）——这里由 dock 的 props.sessionId 提供。
+//   2. composer 处于 queue/steer（agent 正在跑）时不注入，引用留在待发送区而不是静默丢掉。
 window.__ModuleLoader__.load({
   id: "dsh-quote-ask",
   factory: function (require) {

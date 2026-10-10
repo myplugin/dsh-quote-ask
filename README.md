@@ -67,9 +67,9 @@ DeepSeek Harness（dsh web）的**引用追问**插件：在 AI 的正式回复�
 ## 安装
 
 ```sh
-dsh plugin --profile web add D:/Code/plugins/dsh-quote-ask     # link 模式：源码在你手上，改完硬刷新即可
-# 或从别的机器/仓库装：
-# dsh plugin --profile web add <本仓库的绝对路径 或 git+https://...>
+dsh plugin --profile web add <本仓库的本地路径>     # link 模式：源码在你手上，改完硬刷新即可
+# 或从远程装：
+dsh plugin --profile web add git+https://gitee.com/xplugins/dsh-quote-ask.git
 ```
 
 装完**重启 `dsh web`**（客户端插件在服务启动时注入），然后浏览器硬刷新。
@@ -102,7 +102,7 @@ node test/preview.mjs         # 单独生成预览页（深/浅两套主题，�
 dsh --profile web --dump-config | grep quote-ask                     # 组合进树了
 ls -l ~/.dsh/profiles/web/node_modules/dsh-quote-ask                  # exports 解析得到
 grep -ro "conversation\.input\.dock" \
-  "/c/Program Files/nodejs/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/types/client/contract/slots.d.ts"
+  "<dsh 安装目录>/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/types/client/contract/slots.d.ts"
 ```
 
 ## 已知边界
