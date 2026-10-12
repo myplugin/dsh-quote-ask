@@ -8,6 +8,9 @@ node_modules/
 **/icon-sheet.html
 **/layout-check.html
 
+# OpenChamber 工具输出（截图在 docs/img/ 另存）
+.openchamber/
+
 # 编辑器 / 系统
 .DS_Store
 Thumbs.db
