@@ -113,6 +113,10 @@ grep -ro "conversation\.input\.dock" \
 - 列表存在内存里（模块级 store，按会话隔离）：**刷新页面会丢待发送的引用**。
 - 发送后的消息里能直接看到原文代码块（这是"用 Markdown"的直接后果，不再有折叠胶囊）。
 
+## 相关推荐
+
+- [`tampermonkey-ai-enhance`](https://gitee.com/xplugins/tampermonkey-ai-enhance) — 在网页端 AI 对话里实现类似引用追问能力的油猴脚本。
+
 ## License
 
 MIT
