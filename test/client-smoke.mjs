@@ -25,21 +25,34 @@ const OTHER = 'sess-other'
 
 // ---- 假的浏览器环境 --------------------------------------------------------------
 
+// DOM 夹具对齐 dsh-client-ui-chat / ui-conversation 0.2.1 的真实结构（源码位置见 README / 审计报告）：
+//   · 会话滚动区 [data-conversation-scroll] 里同时含 chat flow 与 composerSeat（输入框卡片）
+//     （ui-conversation lib/client.js:17862-17877）
+//   · 每条消息被包在 flowItem 里，data-chat-flow-kind = 节点 kind（ui-chat lib/client.js:3802-3824）
+//   · 思考块 ReasoningRow 带 data-variant="think"（ui-chat lib/client.js:6193-6198），
+//     0.2.1 还可能把过程呈现成独立的 turn-process flow item
+//   · 输入框卡片带 data-composer-card，Lexical 编辑器带 data-lexical-editor="true"
+//     （ui-conversation lib/client.js:18987-19036 / Lexical setAttribute）
+//   · 发送按钮是卡片里的 button，图标 path 以 M8.3125 0.980183 开头（ui-conversation lib/client.js:19124-19155）
 const dom = new JSDOM(
   `<!doctype html><html lang="zh-CN"><body>
      <div data-conversation-scroll id="scroll">
-       <div data-chat-flow-kind="assistant-step" id="step1"><p id="p1">这是助手回复里的一段话，可以选中它提问。</p></div>
-       <div data-chat-flow-kind="assistant-step" id="step2">
-         <div data-variant="think" id="think1"><p id="thinkp">思考过程里的文字</p></div>
-         <p id="p2">正式回复的文字。</p>
+       <div data-slot="conversation.chat.flow" id="flow">
+         <div class="flowItem" data-chat-flow-kind="assistant-step" id="step1"><p id="p1">这是助手回复里的一段话，可以选中它提问。</p></div>
+         <div class="flowItem" data-chat-flow-kind="assistant-step" id="step2">
+           <div data-variant="think" id="think1"><p id="thinkp">思考过程里的文字</p></div>
+           <p id="p2">正式回复的文字。</p>
+         </div>
+         <div class="flowItem" data-chat-flow-kind="user" id="step3"><p id="p3">用户自己说的话</p></div>
+         <div class="flowItem" data-chat-flow-kind="turn-process" id="proc1"><p id="procP">过程汇总里的文字（0.2.x 的 turn-process 呈现）</p></div>
        </div>
-       <div data-chat-flow-kind="user-step" id="step3"><p id="p3">用户自己说的话</p></div>
+       <div data-composer-card id="composer">
+         <div contenteditable="true" data-lexical-editor="true" id="ed"></div>
+         <button type="button" id="attachBtn" aria-label="附件"><svg viewBox="0 0 16 16"><path d="M2 12L12 2"></path></svg></button>
+         <button type="button" id="sendBtn" aria-label="发送"><svg viewBox="0 0 16 16"><path d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z"></path></svg></button>
+       </div>
      </div>
-     <div data-composer-card id="composer">
-       <div contenteditable="true" data-lexical-editor="true" id="ed"></div>
-       <button type="button" id="attachBtn" aria-label="附件"><svg viewBox="0 0 16 16"><path d="M2 12L12 2"></path></svg></button>
-       <button type="button" id="sendBtn" aria-label="发送"><svg viewBox="0 0 16 16"><path d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z"></path></svg></button>
-     </div>
+     <div class="flowItem" data-chat-flow-kind="assistant-step" id="outsideStep"><p id="outsideP">会话滚动区以外（如消息预览/轨迹面板）的助手文字</p></div>
      <div id="root"></div>
    </body></html>`,
   { url: 'http://127.0.0.1:3080/', pretendToBeVisual: true }
@@ -577,6 +590,75 @@ await fireSelection(ed, '输入框里的字')
 assert.strictEqual(document.getElementById('dsh-quote-ask-popup-trigger'), null, '输入框里选中不该出小图标')
 assert.strictEqual(document.getElementById('dsh-quote-ask-popup'), null, '输入框里选中不该出输入框')
 
+// ---- 8b. 0.2.x 的另外两种 DOM：过程呈现（turn-process）与会话滚动区之外的同名属性 --------
+// 0.2.1 把工作过程汇总渲染成独立的 flow item（kind 可能是 turn-process），
+// 它和 UI 里其它复用了 assistant-step 属性的地方（消息预览/轨迹）都不该触发追问。
+
+const procP = document.getElementById('procP')
+const outsideP = document.getElementById('outsideP')
+await fireSelection(procP.firstChild, '过程汇总里的文字')
+assert.strictEqual(document.getElementById('dsh-quote-ask-popup-trigger'), null, 'turn-process（过程呈现）里选中不该出小图标')
+assert.strictEqual(document.getElementById('dsh-quote-ask-popup'), null, 'turn-process 里选中不该出输入框')
+await fireSelection(outsideP.firstChild, '会话滚动区以外的助手文字')
+assert.strictEqual(
+  document.getElementById('dsh-quote-ask-popup-trigger'),
+  null,
+  '没有 [data-conversation-scroll] 祖先的 assistant-step 不该出小图标（防轨迹/预览面板误触发）'
+)
+await fireSelection(stepP.firstChild, '助手回复里的一段话')
+assert.ok(document.getElementById('dsh-quote-ask-popup-trigger'), '会话滚动区里的 assistant-step 仍应出小图标')
+dom.window.getSelection = () => null
+await act(async () => {
+  document.dispatchEvent(new dom.window.MouseEvent('pointerup', { bubbles: true }))
+  await new Promise((r) => setTimeout(r, 40))
+})
+assert.strictEqual(document.getElementById('dsh-quote-ask-popup-trigger'), null, '选区没了小图标要收掉')
+
+// ---- 8c. 会话切换：待发送列表按 props.sessionId 隔离（0.2.x dock 的 sessionId 标准 prop）----
+await act(async () => {
+  T.store.clear(SESSION) // 上一组选区用例可能留下条目，这里从干净状态验隔离
+})
+await act(async () => {
+  T.store.add(SESSION, '会话 A 里选的原文', 'A 的问题')
+})
+await act(async () => {
+  root.render(h('div', null, h(Dock, props)))
+})
+assert.ok(q('.qa-dock'), '会话 A 有待发送引用时应显示 dock')
+await act(async () => {
+  root.render(h('div', null, h(Dock, Object.assign({}, props, { sessionId: OTHER }))))
+})
+assert.strictEqual(q('.qa-dock'), null, '切到没有引用的会话时不显示 dock（不是把 A 的搬过去）')
+assert.strictEqual(T.store.items(SESSION).length, 1, '切走不应清掉 A 的待发送列表')
+assert.strictEqual(T.store.items(OTHER).length, 0, 'B 会话名下不应出现 A 的条目')
+// 在会话 B 里再选一段追问：必须记到 B 名下
+await fireSelection(stepP.firstChild, '切到 B 之后选的原文')
+assert.ok(document.getElementById('dsh-quote-ask-popup-trigger'), '切会话后小图标应能照常出现')
+await act(async () => {
+  click(document.getElementById('dsh-quote-ask-popup-trigger'))
+})
+const popupB = document.getElementById('dsh-quote-ask-popup')
+assert.ok(popupB, '点图标后输入框应出现')
+const inputB = popupB.querySelector('.qa-popup-input')
+inputB.value = 'B 的问题'
+await act(async () => {
+  inputB.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+})
+assert.strictEqual(T.store.items(OTHER).length, 1, '新选的条目应记在当前会话 B')
+assert.strictEqual(T.store.items(OTHER)[0].quoted, '切到 B 之后选的原文', 'B 的条目内容正确')
+assert.strictEqual(T.store.items(SESSION).length, 1, 'A 的列表不受影响')
+// 切回 A：显示的是 A 自己的条目
+await act(async () => {
+  root.render(h('div', null, h(Dock, props)))
+})
+assert.strictEqual(q('.qa-toggle-text').textContent, 'A 的问题', '切回 A 显示 A 自己的最新一条')
+assert.strictEqual(q('.qa-count').textContent, '1', 'A 只有一条')
+dom.window.getSelection = () => null
+await act(async () => {
+  T.store.clear(SESSION)
+  T.store.clear(OTHER)
+})
+
 // ---- 9. 卸载 ---------------------------------------------------------------------------
 
 dom.window.getSelection = () => null
@@ -587,6 +669,163 @@ for (const c of cleanups) if (typeof c.c === 'function') c.c()
 assert.strictEqual(document.getElementById('dsh-quote-ask-style'), null, '卸载后样式应被清掉')
 assert.strictEqual(document.getElementById('dsh-quote-ask-popup-style'), null, '卸载后浮层样式应被清掉')
 
+// ---- 10. 0.2.x 客户端标准 provide 通道回归：只有 useInput hook + inputActions，没有 props.input ---
+// 依据（0.2.1 桌面客户端运行时，app.asar 内）：
+//   · ui-conversation lib/client.js:19709-19724 ctx.uiSession.provide({ hooks:["conversation","input"],
+//     props:["inputActions"] }) → dock 组件收到 useInput（SnapshotSelectorHook<InputState>）与 inputActions；
+//     0.2.0 完全一致（npm 包同文件同段）。0.1.x 的 props.input 快照已不存在。
+//   · ui-conversation lib/client.js:15164-15218 shell.submit 在提交瞬间读 this.projection.clipboardText，
+//     而不是提前快照 → 捕获阶段 setDraft 同步写进 Lexical 后，宿主随后提交时读到的是拼好的草稿。
+//   · ui-conversation lib/client.js:14554/14672 setDraft 走 editor.update(..., {discrete:true}) 同步提交。
+
+const useSyncExternalStore = React.useSyncExternalStore
+
+// 0.2.x 宿主替身：input state 形状 { draft, attachmentIds, draftRev, phase, occurrences, queue }，
+// useInput 是 useSyncExternalStore + selector 的 SnapshotSelectorHook，submit 在调用时读当前草稿。
+function makeHost021(init) {
+  const host = {
+    state: {
+      draft: init.draft || '',
+      attachmentIds: [],
+      draftRev: 0,
+      phase: init.phase || 'plain',
+      occurrences: [],
+      queue: [],
+    },
+    listeners: new Set(),
+    setDraftCalls: 0,
+    submitted: null,
+  }
+  host.actions = {
+    setDraft(text) {
+      host.setDraftCalls += 1
+      host.state = Object.assign({}, host.state, { draft: String(text), draftRev: host.state.draftRev + 1 })
+      host.listeners.forEach((fn) => fn())
+    },
+    submit() {
+      host.submitted = host.state.draft
+    },
+  }
+  host.subscribe = (fn) => {
+    host.listeners.add(fn)
+    return () => host.listeners.delete(fn)
+  }
+  host.useInput = (selector) => useSyncExternalStore(host.subscribe, () => selector(host.state))
+  return host
+}
+
+const hostEl = document.createElement('div')
+document.body.appendChild(hostEl)
+const hostRoot = createRoot(hostEl)
+const host = makeHost021({})
+// 注意：这里刻意只传 0.2.x 的三个标准 props —— sessionId / useInput / inputActions，不传 props.input。
+const hostProps = { sessionId: SESSION, inputActions: host.actions, useInput: host.useInput }
+assert.deepStrictEqual(Object.keys(hostProps).sort(), ['inputActions', 'sessionId', 'useInput'], '用例本身不得偷偷带 props.input')
+
+await act(async () => {
+  hostRoot.render(h('div', null, h(Dock, hostProps)))
+})
+assert.strictEqual(hostEl.querySelector('.qa-dock'), null, '没有引用时不渲染')
+await act(async () => {
+  T.store.add(SESSION, '0.2.x 里选的原文', '0.2.x 的问题')
+})
+assert.ok(hostEl.querySelector('.qa-dock'), '0.2.x 标准 props 下应渲染 dock')
+assert.ok(host.state.draft.includes(T.sentinel), '0.2.x 空草稿 + 有引用时应经 setDraft 加哨兵：' + JSON.stringify(host.state.draft))
+const sentinelWrites = host.setDraftCalls
+await act(async () => {
+  await new Promise((r) => setTimeout(r, 40))
+})
+assert.strictEqual(host.setDraftCalls, sentinelWrites, '哨兵写入不该反复触发（0.2.x setDraft 同步也没造成死循环）')
+
+// 模拟 0.2.x：宿主把回车提交绑在 Lexical 编辑器命令上，提交时读“实时草稿”。
+function hostEnter(ev) {
+  if (ev.key !== 'Enter' || ev.shiftKey || ev.isComposing) return
+  host.actions.submit()
+}
+ed.addEventListener('keydown', hostEnter)
+await act(async () => {
+  // 用户键入正文：0.2.x 里宿主 state 更新 → dock 重新渲染 → live.draft 跟上
+  host.actions.setDraft('我的 0.2.x 正文')
+})
+assert.strictEqual(host.state.draft, '我的 0.2.x 正文', '宿主 state 里应有正文')
+await act(async () => {
+  ed.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  await new Promise((r) => setTimeout(r, 0))
+})
+ed.removeEventListener('keydown', hostEnter)
+assert.ok(
+  host.submitted && host.submitted.includes('引用 1：\n```\n0.2.x 里选的原文\n```'),
+  '0.2.x 宿主提交瞬间读到的草稿应已带引用块：' + JSON.stringify(host.submitted)
+)
+assert.ok(host.submitted.endsWith('我的 0.2.x 正文'), '正文保留：' + JSON.stringify(host.submitted))
+assert.strictEqual(host.submitted.includes(T.sentinel), false, '发出去的消息里不能残留哨兵')
+assert.strictEqual(T.store.items(SESSION).length, 0, '注入后待发送列表清空')
+
+// 0.2.x 的 phase 是提交事务状态（plain/claimed/adjudicating/submitting），不是“agent 是否在跑”。
+// 这些非 plain 状态要么是命令 chip 已认领（claimed），要么是提交事务进行中，注入会被宿主忽略/搅乱，
+// 所以插件应当不注入、把引用留到下一次空闲发送；0.1.x 的 queue/steer 同理保留原行为。
+ed.addEventListener('keydown', hostEnter)
+for (const phase of ['claimed', 'adjudicating', 'submitting', 'queue', 'steer']) {
+  await act(async () => {
+    T.store.add(SESSION, 'phase=' + phase + ' 的原文', '先别注入')
+  })
+  const busy = makeHost021({ phase })
+  await act(async () => {
+    hostRoot.render(h('div', null, h(Dock, { sessionId: SESSION, inputActions: busy.actions, useInput: busy.useInput })))
+  })
+  busy.submitted = null
+  busy.setDraftCalls = 0
+  await act(async () => {
+    ed.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await new Promise((r) => setTimeout(r, 0))
+  })
+  assert.ok(!String(busy.submitted || '').includes('引用 1：'), `phase=${phase} 时不该注入引用块，实际：` + JSON.stringify(busy.submitted))
+  assert.strictEqual(T.store.items(SESSION).length, 1, `phase=${phase} 时引用必须留着（不能静默丢）`)
+  assert.strictEqual(busy.setDraftCalls, 0, `phase=${phase} 时也不该写哨兵`)
+  await act(async () => {
+    T.store.clear(SESSION)
+  })
+}
+ed.removeEventListener('keydown', hostEnter)
+await act(async () => {
+  hostRoot.unmount()
+})
+hostEl.remove()
+
+// 0.1.x 兜底：没有 useInput、也没有 0.2.x 的 input state，只有 props.input 快照时仍要能注入。
+const legacyEl = document.createElement('div')
+document.body.appendChild(legacyEl)
+const legacyRoot = createRoot(legacyEl)
+const legacyHost = makeHost021({})
+const legacyActions = legacyHost.actions
+await act(async () => {
+  T.store.add(SESSION, '0.1.x 兼容原文', '旧版问题')
+})
+await act(async () => {
+  legacyRoot.render(h('div', null, h(Dock, { sessionId: SESSION, inputActions: legacyActions, input: { draft: '旧版正文', phase: 'plain' } })))
+})
+assert.ok(legacyEl.querySelector('.qa-dock'), '旧版 props.input 兜底仍应渲染')
+function legacyEnter(ev) {
+  if (ev.key !== 'Enter' || ev.shiftKey || ev.isComposing) return
+  legacyActions.submit()
+}
+ed.addEventListener('keydown', legacyEnter)
+await act(async () => {
+  ed.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  await new Promise((r) => setTimeout(r, 0))
+})
+ed.removeEventListener('keydown', legacyEnter)
+assert.ok(
+  String(legacyHost.submitted || '').includes('引用 1：\n```\n0.1.x 兼容原文\n```'),
+  '只有 props.input 的旧通道也要能注入：' + JSON.stringify(legacyHost.submitted)
+)
+assert.ok(String(legacyHost.submitted || '').endsWith('旧版正文'), '旧通道正文保留')
+await act(async () => {
+  T.store.clear(SESSION)
+  legacyRoot.unmount()
+})
+legacyEl.remove()
+
 console.log(
-  '✅ quote-ask client 冒烟测试全部通过（12 组：Markdown 格式 / store 隔离 / 单槽位注册 / 折叠条 / 展开删改 / 原地改追问 / 发送注入 / 回车捕获 / 按钮捕获 / busy 不丢 / 一行浮层+选区高亮+滚动不误关 / 卸载）'
+  '✅ quote-ask client 冒烟测试全部通过（15 组：Markdown 格式 / store 隔离 / 单槽位注册 / 折叠条 / 展开删改 / 原地改追问 / 发送注入 / 回车捕获 / 按钮捕获 / busy 不丢 / 一行浮层+选区高亮+滚动不误关 / 0.2.x 过程与滚动区外不触发 / 会话切换隔离 / 0.2.x 标准 provide 通道 / 0.1.x props.input 兜底 / 卸载）'
 )
