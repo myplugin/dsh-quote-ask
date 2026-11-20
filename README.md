@@ -1,9 +1,11 @@
 # dsh-quote-ask
 
-DeepSeek Harness（dsh web）的**引用追问**插件：在 AI 的正式回复里选中一段文字 → 就地写一句追问 →
+DeepSeek Harness（`dsh web` / 桌面客户端）的**引用追问**插件：在 AI 的正式回复里选中一段文字 → 就地写一句追问 →
 可以连着选好几段、各写各的 → 随主消息**一次性**发出去。
 
 形态走极简：**一条浮层、一行折叠条、一段 Markdown**，不弹卡片、不复述原文、不加标签和快捷键说明。
+
+Web 端和桌面客户端都能加载：客户端用独立的 `desktop` profile，加载机制与 Web 相同（`dsh.client.platform` 仍是 `'web'`），但两个 profile 互相隔离、要分别安装。见「安装」。
 
 ## 一眼看完的流程
 
@@ -66,24 +68,96 @@ DeepSeek Harness（dsh web）的**引用追问**插件：在 AI 的正式回复�
 
 ## 安装
 
+两个 profile 互不影响，可以只装一个，也可以都装：
+
+| 用在哪 | profile | 由谁管理 |
+|---|---|---|
+| `dsh web`（浏览器里用） | `~/.dsh/profiles/web` | PATH 上的 `dsh`（npm 全局安装） |
+| DeepSeek Harness 桌面客户端 | `~/.dsh/profiles/desktop` | 客户端自带的 CLI（npm 全局的 `dsh` 管不了它） |
+
+本仓库自带安装脚本（零依赖、Node ESM、Windows / macOS 通用），会按 profile 选对 CLI、装完做静态校验、再打印重启指引：
+
 ```sh
-dsh plugin --profile web add <本仓库的本地路径>     # link 模式：源码在你手上，改完硬刷新即可
+node tools/install.mjs --profile web        # 只装 Web
+node tools/install.mjs --profile desktop    # 只装桌面客户端
+node tools/install.mjs --profile both       # 两个都装（默认）
+node tools/install.mjs --dry-run            # 只看计划：解析 profile / CLI / 插件元数据，不执行、不写文件
+node tools/install.mjs --verify             # 只做静态校验，不安装
+```
+
+### Web（`dsh web`）
+
+```sh
+node tools/install.mjs --profile web
+# 等价的手动命令（link 模式：源码在你手上，改完硬刷新即可）：
+dsh plugin --profile web add D:/Code/dsh-plugins/dsh-quote-ask
 # 或从远程装：
 dsh plugin --profile web add git+https://gitee.com/xplugins/dsh-quote-ask.git
+# 卸载：
+dsh plugin --profile web remove dsh-quote-ask
 ```
 
 装完**重启 `dsh web`**（客户端插件在服务启动时注入），然后浏览器硬刷新。
 
-卸载：
+### 桌面客户端（Desktop）
+
+桌面客户端用的是独立的 **`desktop` profile**（`~/.dsh/profiles/desktop`，由客户端自己保留和管理），和 Web 的 profile 完全隔离。
+
+- **加载机制和 Web 一样**：`package.json` 里 `dsh.client.platform` 保持 `'web'`，客户端照常按 web 的方式组装 client bundle；不用为桌面端改代码，也不用重新构建 / 打包。
+- **只能由客户端自带的 CLI（或应用内插件页）管理**：PATH 上的 npm 全局 `dsh` 会直接拒绝，报 `profile "desktop" is managed exclusively by the Electron application`。脚本检测到这条错误会提示改用客户端 CLI 或应用内安装。
+- **前提**：desktop profile 必须先被客户端初始化过 —— 启动过一次客户端（它会生成 `~/.dsh/profiles/desktop/package.json`）。如果安装时 CLI 提示需要退出应用，先完全退出客户端再试。
+
+两种安装方式，任选其一：
+
+1. **应用内（推荐）**：桌面客户端侧边栏「插件」→「添加插件」→ 填本目录的**绝对路径**（如 `D:/Code/dsh-plugins/dsh-quote-ask`）→ 安装。
+2. **命令行**：
 
 ```sh
-dsh plugin --profile web remove dsh-quote-ask
+node tools/install.mjs --profile desktop
+# 脚本会自动探测客户端自带的 CLI（Windows 默认在
+# %LOCALAPPDATA%\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd，
+# macOS 在 /Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh）；
+# 客户端装在别的位置时用 --dsh "<dsh.cmd 的绝对路径>" 指定。
 ```
+
+等价的纯手动命令（把客户端安装目录换成你自己的）：
+
+```sh
+"<客户端安装目录>/resources/runtime/cli/bin/dsh.cmd" plugin \
+  --profile desktop add D:/Code/dsh-plugins/dsh-quote-ask
+```
+
+**装完必须重启客户端才会加载**：应用运行中也可以安装（能装成功），但当前进程不会加载新插件 —— 用菜单「重启应用与 Host」，或完全退出客户端后重新打开。
+
+**验证**：
+
+```sh
+node tools/install.mjs --profile desktop --verify
+```
+
+会逐项打印：`dependencies` 里的 `link:` 指向本目录、`dsh.profile.bundles` 含 `dsh-quote-ask`、`node_modules/dsh-quote-ask/package.json` 可读、`dsh.client.platform === 'web'`、`exports["./client"]` 与 `dsh.bundle.patch` 指向的文件存在。重启客户端后，在 AI 回复里划选文字、选区旁出现小图标即加载成功。
+
+卸载：应用内「插件」页移除，或 `"<客户端安装目录>/resources/runtime/cli/bin/dsh.cmd" plugin --profile desktop remove dsh-quote-ask`。
+
+### 一起装 / 参数说明
+
+`node tools/install.mjs` 默认 `--profile both`，先 web 后 desktop；任一 profile 安装或校验失败都会以非零退出并打印诊断。
+
+| 参数 | 说明 |
+|---|---|
+| `--profile <web\|desktop\|both>` | 要安装的 profile，默认 `both` |
+| `--dsh <路径>` | 指定 CLI；不指定时 web 用 PATH 上的 `dsh`，desktop 自动探测客户端自带 CLI |
+| `--dry-run` | 只打印计划，不执行命令、不写任何文件 |
+| `--verify` | 只做静态校验，不安装（无需 CLI） |
+| `-h`, `--help` | 用法 |
+
+脚本零依赖，Node 18+ 即可。`DSH_HOME` 可覆盖 harness home；桌面 CLI 装在非默认位置时可用 `DSH_DESKTOP_CLI` 指定。
 
 ## 开发
 
 免构建，改 `src/client.js` 后浏览器硬刷新就生效（宿主半没内容，不需要重启；只有改 `package.json` /
-`cordis.patch.yml` 才需要重启 dsh web 重新组合配置）。
+`cordis.patch.yml` 才需要重启 dsh web 重新组合配置）。桌面客户端装的是指向本目录的 link，改完不用重新安装，
+重启客户端（菜单「重启应用与 Host」）就能拿到新 bundle。
 
 ```sh
 node tools/check.mjs          # 一键：语法 → 冒烟测试 → 预览页（依赖自动装在临时目录，不进仓库）
@@ -99,7 +173,8 @@ node test/preview.mjs         # 单独生成预览页（深/浅两套主题，�
 装好后可以做的静态检查（不用重启）：
 
 ```sh
-dsh --profile web --dump-config | grep quote-ask                     # 组合进树了
+node tools/install.mjs --profile both --verify                        # 两个 profile 的依赖 / bundles / 入口一次校验完
+dsh --profile web --dump-config | grep quote-ask                     # web 组合进树了
 ls -l ~/.dsh/profiles/web/node_modules/dsh-quote-ask                  # exports 解析得到
 grep -ro "conversation\.input\.dock" \
   "<dsh 安装目录>/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/types/client/contract/slots.d.ts"
