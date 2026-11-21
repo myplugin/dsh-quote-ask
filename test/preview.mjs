@@ -107,6 +107,8 @@ await act(async () => {
 // 新流程是两段式：选中只出小图标，点了图标才出输入框
 const triggerEl = document.getElementById('dsh-quote-ask-popup-trigger')
 if (!triggerEl) throw new Error('小图标没渲染出来')
+// 小图标的样子也要能看见（悬停效果就是在这个元素上改的）：留一份静态副本，去掉贴选区的行内定位
+const triggerMarkup = triggerEl.outerHTML.replace(/\sstyle="[^"]*"/, '')
 await act(async () => {
   triggerEl.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
   await new Promise((r) => setTimeout(r, 30))
@@ -131,8 +133,9 @@ const TOKENS = {
   --dsw-alias-label-primary-foreground:#fff;--dsw-alias-label-primary:#0f1115;
   --dsw-alias-label-secondary:#61666b;--dsw-alias-label-tertiary:#81858c;
   --dsw-alias-bg-base:#ffffff;--dsw-alias-bg-layer-1:#ffffff;--dsw-alias-bg-layer-2:#ffffff;--dsw-alias-bg-layer-3:#ffffff;
-  --dsw-alias-border-l1:#0000000a;--dsw-alias-border-l2:#0000001a;
-  --dsw-alias-interactive-bg-hover:rgba(0,0,0,.06);--dsw-alias-link:#4176e6;
+  --dsw-alias-border-l1:#0000000a;--dsw-alias-border-l2:#0000001a;--dsw-alias-border-l3:#0000001f;
+  --dsw-alias-interactive-bg-hover:rgba(0,0,0,.06);--dsw-alias-interactive-bg-hover-solid:#f1f3f5;
+  --dsw-alias-link:#4176e6;
   --dsw-specific-menu:#ffffff;--dsw-specific-input-major:#ffffff;--dsw-specific-bubble:#edf3fe;
   --dsw-elevation-panel:0 3px 8px rgba(0,0,0,.03),0 0 16px rgba(0,0,0,.02);
   --dsw-elevation-soft:0 4px 16px rgba(0,0,0,.03),0 0 24px rgba(0,0,0,.03);`,
@@ -140,8 +143,9 @@ const TOKENS = {
   --dsw-alias-label-primary-foreground:#0f1115;--dsw-alias-label-primary:#f9fafb;
   --dsw-alias-label-secondary:#cfd3d6;--dsw-alias-label-tertiary:#adb2b8;
   --dsw-alias-bg-base:#151517;--dsw-alias-bg-layer-1:#232324;--dsw-alias-bg-layer-2:#2c2c2e;--dsw-alias-bg-layer-3:#353638;
-  --dsw-alias-border-l1:#ffffff0f;--dsw-alias-border-l2:#ffffff1f;
-  --dsw-alias-interactive-bg-hover:rgba(255,255,255,.08);--dsw-alias-link:#679efe;
+  --dsw-alias-border-l1:#ffffff0f;--dsw-alias-border-l2:#ffffff1f;--dsw-alias-border-l3:#ffffff29;
+  --dsw-alias-interactive-bg-hover:rgba(255,255,255,.08);--dsw-alias-interactive-bg-hover-solid:#353638;
+  --dsw-alias-link:#679efe;
   --dsw-specific-menu:#353638;--dsw-specific-input-major:#2c2c2e;--dsw-specific-bubble:#2c2c2e;
   --dsw-elevation-panel:0 3px 8px rgba(0,0,0,.4),0 0 16px rgba(0,0,0,.25);
   --dsw-elevation-soft:0 4px 16px rgba(0,0,0,.35),0 0 24px rgba(0,0,0,.25);`,
@@ -172,6 +176,9 @@ const shellCss = `
   /* 预览里让浮层就地摆着，而不是 fixed 到视口 */
   .popup-slot #dsh-quote-ask-popup{position:relative;left:auto;top:auto}
   .popup-slot{margin:10px 0 0 8px;height:44px}
+  /* 小图标在真身里 fixed 贴着选区，这里同样内联摆着；悬停效果把鼠标划上去就能看到 */
+  .trigger-slot #dsh-quote-ask-popup-trigger{position:relative;left:auto;top:auto}
+  .trigger-slot{margin:12px 0 0 8px;height:30px}
   .note{margin:8px 0 0;color:var(--dsw-alias-label-tertiary);font-size:12px}
 `
 

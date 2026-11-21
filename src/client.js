@@ -304,10 +304,12 @@ window.__ModuleLoader__.load({
         POPUP_ID +
         " button{flex:none;display:grid;place-items:center;width:28px;height:28px;border:0;border-radius:9px;" +
         "background:var(--dsw-alias-button-primary-fill,var(--dsw-alias-brand-primary,#0f1115));" +
-        "color:var(--dsw-alias-label-primary-foreground,#fff);cursor:pointer}" +
+        "color:var(--dsw-alias-label-primary-foreground,#fff);cursor:pointer;" +
+        "transition:transform .12s ease,box-shadow .12s ease}" +
+        // 悬停用实色反馈（放大一点 + 浮起来）：不能再靠 opacity 变淡，那会让底下的原文透上来
         "#" +
         POPUP_ID +
-        " button:hover{opacity:.88}" +
+        " button:hover{transform:scale(1.06);box-shadow:var(--dsw-elevation-soft,0 4px 16px rgba(0,0,0,.18))}" +
         "#" +
         POPUP_ID +
         " svg{display:block;stroke:currentColor;fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}" +
@@ -318,14 +320,18 @@ window.__ModuleLoader__.load({
         "width:30px;height:30px;padding:0;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:10px;" +
         "background:var(--dsw-alias-bg-layer-2,#fff);box-shadow:var(--dsw-elevation-panel,0 3px 8px rgba(0,0,0,.1));" +
         "color:var(--dsw-alias-label-secondary,#61666b);cursor:pointer;user-select:none;-webkit-user-select:none;" +
-        "color-scheme:light}" +
+        "color-scheme:light;transition:background-color .12s ease,border-color .12s ease,color .12s ease,box-shadow .12s ease}" +
         "body[data-ds-dark-theme] #" +
         TRIGGER_ID +
         "{color-scheme:dark}" +
+        // 悬停：底色换成**实色**悬停色（--qa-hover-solid），再让图标变主色、描边和阴影浮一层。
+        // 不能用 --dsw-alias-interactive-bg-hover 那种半透明色 —— 这个按钮浮在正文上面，
+        // 半透明底色会把底下的字映上来，看着很花。
         "#" +
         TRIGGER_ID +
-        ":hover{color:var(--dsw-alias-label-primary,#1f1f1f);" +
-        "background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.06))}" +
+        ":hover{color:var(--dsw-alias-label-primary,#1f1f1f);background:var(--qa-hover-solid,#f1f3f5);" +
+        "border-color:var(--dsw-alias-border-l3,var(--dsw-alias-border-l2,rgba(0,0,0,.12)));" +
+        "box-shadow:var(--dsw-elevation-soft,0 4px 16px rgba(0,0,0,.12))}" +
         "#" +
         TRIGGER_ID +
         " svg{display:block;stroke:currentColor;fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}" +
@@ -979,6 +985,11 @@ window.__ModuleLoader__.load({
     // ---- 样式（全部走 dsh 主题变量，深浅色各自成立）-------------------------------
 
     var CSS = [
+      // 浮在正文上的控件（小图标、折叠条）悬停时一律用**实色**：
+      // --dsw-alias-interactive-bg-hover 是半透明色，铺在这种浮层上会把底下的字映出来，看着很花；
+      // --dsw-alias-interactive-bg-hover-solid 本身就是不透明色（浅色 #f1f3f5 / 深色 #353638）。
+      ":root{--qa-hover-solid:var(--dsw-alias-interactive-bg-hover-solid,#f1f3f5)}",
+      "body[data-ds-dark-theme]{--qa-hover-solid:var(--dsw-alias-interactive-bg-hover-solid,#353638)}",
       // dock 条目本身不占额外高度，折叠条贴着输入框上沿
       ".qa-dock{position:relative;box-sizing:border-box;",
       "width:min(calc(100% - 2 * var(--dsh-composer-side-clearance,16px)),var(--dsh-composer-card-max-width,760px));",
@@ -988,8 +999,8 @@ window.__ModuleLoader__.load({
       "border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:999px;",
       "background:var(--dsw-alias-bg-layer-2,#fff);box-shadow:var(--dsw-elevation-soft,0 1px 4px rgba(0,0,0,.06));",
       "color:var(--dsw-alias-label-primary,#1f1f1f);cursor:pointer;outline:none;text-align:left;",
-      "font-family:inherit;font-size:13px;line-height:18px}",
-      ".qa-toggle:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.06))}",
+      "transition:background-color .12s ease;font-family:inherit;font-size:13px;line-height:18px}",
+      ".qa-toggle:hover{background:var(--qa-hover-solid,#f1f3f5)}",
       ".qa-toggle-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
       ".qa-count{flex:none;display:grid;place-items:center;min-width:18px;height:18px;padding:0 5px;",
       "border-radius:999px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.08));",
@@ -1002,6 +1013,7 @@ window.__ModuleLoader__.load({
       "background:var(--dsw-alias-bg-layer-2,#fff);box-shadow:var(--dsw-elevation-panel,0 8px 24px rgba(0,0,0,.12))}",
       ".qa-row{display:grid;grid-template-columns:16px minmax(0,1fr) 24px;gap:4px;align-items:start;",
       "padding:7px 6px 7px 8px;border-radius:8px}",
+      // 列表项都在不透明的面板里，半透明悬停色照常可用（底下的字透不上来）
       ".qa-row:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.04))}",
       ".qa-row-index{color:var(--dsw-alias-label-tertiary,#8a8f98);font-size:12px;line-height:18px}",
       ".qa-row-ask{color:var(--dsw-alias-label-primary,inherit);font-size:13px;line-height:18px;overflow-wrap:anywhere;cursor:text}",

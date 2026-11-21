@@ -63,6 +63,10 @@ Web 端和桌面客户端都能加载：客户端用独立的 `desktop` profile�
 - **只有引用、没打字也能发**：草稿里放一个不可见哨兵字符（U+2063）让宿主的发送按钮别置灰，发送前剥掉。
 - **主题跟随**：颜色全部走 dsh 主题变量（`--dsw-alias-*`），深浅两套各自成立；图标是内联自绘 SVG
   （`stroke: currentColor`），没有 emoji。
+- **悬浮反馈不透底**：小图标和折叠条都浮在正文上面，悬停底色一律用 dsh 的**实色**悬停色
+  `--dsw-alias-interactive-bg-hover-solid`（浅色 `#f1f3f5` / 深色 `#353638`），不用
+  `--dsw-alias-interactive-bg-hover` 那类半透明色 —— 半透明底色会把底下的字映出来，看着很花。
+  浮层里的发送按钮也不再靠 `opacity` 变淡，改成轻微放大 + 阴影。
 - **宽度对齐**：dock 宽度按 `min(100% - 2*side-clearance, card-max-width)` 算，和输入框卡片严格同宽
   （预览里 700/900/1100/1500 四档实测差值 0）。
 

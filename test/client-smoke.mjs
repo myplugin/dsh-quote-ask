@@ -156,7 +156,19 @@ assert.ok(css.includes('min(calc(100% - 2 * var(--dsh-composer-side-clearance,16
 assert.ok(css.includes('var(--dsw-alias-'), '颜色全部走 dsh 主题变量')
 assert.ok(!/#fff\b/.test(css.replace(/var\([^)]*\)/g, '')), '不该有硬编码的白色（深色主题会瞎）')
 assert.ok(!css.includes('.qa-bubble'), '不再有覆盖消息气泡的样式残留')
+assert.ok(css.includes('--qa-hover-solid:var(--dsw-alias-interactive-bg-hover-solid'), '浮层的悬停底色要用实色 token（半透明会把底下的字映上来）')
+assert.ok(css.includes('.qa-toggle:hover{background:var(--qa-hover-solid'), '折叠条悬停也别用半透明色')
 assert.ok(document.getElementById('dsh-quote-ask-popup-style'), '选区浮层样式要注入')
+
+// 小图标浮在正文上：悬停必须是不透明反馈，不能是半透明底色、也不能靠 opacity 变透明
+const popupCss = document.getElementById('dsh-quote-ask-popup-style').textContent
+const triggerHover = popupCss.slice(popupCss.indexOf('#dsh-quote-ask-popup-trigger:hover'))
+assert.ok(triggerHover.startsWith('#dsh-quote-ask-popup-trigger:hover{'), '应有小图标的悬停规则')
+const triggerHoverRule = triggerHover.slice(0, triggerHover.indexOf('}') + 1)
+assert.ok(triggerHoverRule.includes('background:var(--qa-hover-solid'), '小图标悬停底色必须是实色：' + triggerHoverRule)
+assert.ok(!/opacity/.test(triggerHoverRule), '小图标悬停不能靠 opacity 变透明：' + triggerHoverRule)
+assert.ok(!triggerHoverRule.includes('interactive-bg-hover,'), '小图标悬停不能再用半透明的 hover token：' + triggerHoverRule)
+assert.ok(!/button:hover\{opacity/.test(popupCss), '浮层里的按钮悬停也不该用 opacity（底下的原文会透上来）')
 
 const Dock = registered['conversation.input.dock'][0].Comp
 
