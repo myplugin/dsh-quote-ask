@@ -7,13 +7,13 @@
 //      不显示原文、不放标签、不放快捷键说明 —— 弹窗出现的位置本身就是"在问这一段"的标记。
 //   ③ 待发送区（输入框上方）折叠成一行：最新那条追问的文本 + 一个数字（共几条）。
 //      点开才列出全部，可逐条删。
-//   ④ 发送时才拼进消息，格式是 Markdown：
-//         引用 1：
+//   ④ 发送时才拼进消息，格式是 Markdown（只有「引用N：」那行带 `>`，dsh 会把它渲染成引用标签）：
+//         > 引用1：
 //         ```
 //         选中的原文
 //         ```
 //         追问：xxx
-//   消息里就是普通 Markdown，由宿主自己渲染（原文显示成代码块）——本插件**不覆盖**
+//   消息里就是普通 Markdown，由宿主自己渲染（标签行是引用样式，原文是代码块）——本插件**不覆盖**
 //   conversation.chat.node，用户的普通消息完全走 dsh 原生渲染，没有回归面。
 //
 // ModuleLoader bundle 格式（与 dsh 自己的 client 包同格式），免构建。
@@ -85,18 +85,34 @@ window.__ModuleLoader__.load({
 
     // ---- 消息格式（纯函数，便于单测）---------------------------------------------
 
-    // 一条 = 「引用 N：」+ 代码块原文 +（有追问时）「追问：xxx」
-    // 原文里本来就有 ``` 时退化成 ```` 围栏，免得把代码块截断。
+    // 一条 = 「> 引用N：」+ 代码块原文 +（有追问时）「追问：xxx」
+    // 只有「引用N：」这一行带 `>`：dsh 把以 `>` 开头的连续行识别成一个引用，在消息里渲染成
+    // **压缩的引用卡片**（长文本省略、要悬停才看得到全文）。所以只让标签行进卡片当"这一段的标题"，
+    // 原文和追问留在卡片外面，完整显示 —— 原文必须一眼看得全。
+    // 原文仍用代码块关起来（原文里本来就有 ``` 时退化成 ```` 围栏），
+    // 免得原文自带的 Markdown 被当成格式解析、也免得把代码块截断。
+    var QUOTE_MARK = "> ";
+
     function composeItem(it, index) {
       var quoted = trimBlankLines(it.quoted);
       var fence = quoted.indexOf(FENCE) >= 0 ? FENCE + FENCE : FENCE;
-      var lines = [t("引用 ", "Quote ") + (index + 1) + "：", fence, quoted, fence];
+      var lines = [QUOTE_MARK + t("引用", "Quote ") + (index + 1) + t("：", ": "), fence]
+        .concat(quoted.split("\n"))
+        .concat([fence]);
       var ask = String(it.ask == null ? "" : it.ask).trim();
       if (ask) lines.push(t("追问：", "Follow-up: ") + ask.replace(/\r\n?/g, "\n"));
       return lines.join("\n");
     }
 
     // 把待发送的条目拼成块 + 正文。块永远在最前面，正文原样跟在后头。
+    //
+    // 两条之间的分隔用一个"带一个空格的空行"（"\n \n"）：dsh 渲染已发送消息时，
+    // 引用规则会把引用紧前面那处 "\n\n" 替换成单个空格（引用是行内卡片，宿主不想让它
+    // 在空行后掉一段），于是两条引用连着写时，上一句追问会和「引用2：」挤在同一行。
+    // 这里让那两格变成"空格 + 换行"，规则不认，空行就原样保留 —— 渲染出来是一条真正的空行。
+    // （万一以后 dsh 取消了这个替换，"\n \n" 本身也还是一个空行，不会更差。）
+    var ITEM_SEPARATOR = "\n \n";
+
     function compose(draft, items) {
       var raw = draft == null ? "" : draft;
       if (!items || items.length === 0) return raw;
@@ -104,7 +120,7 @@ window.__ModuleLoader__.load({
         .map(function (it, i) {
           return composeItem(it, i);
         })
-        .join("\n\n");
+        .join(ITEM_SEPARATOR);
       var body = stripSentinel(raw).replace(/\s+$/, "");
       return body ? block + "\n\n" + body : block;
     }

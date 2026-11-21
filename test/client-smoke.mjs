@@ -6,7 +6,7 @@
 // 极简版的三条硬要求，这里逐条锁住：
 //   · 浮层只有一行：一个 input + 一个 button，没有其它可见文字（不显示原文/标签/提示）
 //   · 待发送区折叠态只显示最新一条追问 + 数量，点开才看全部
-//   · 消息格式是 Markdown（引用 N：+ 代码块 + 追问：），不再覆盖 conversation.chat.node
+//   · 消息格式是 Markdown（> 引用N：+ 代码块 + 追问：），不再覆盖 conversation.chat.node
 import path from 'node:path'
 import assert from 'node:assert'
 import { createRequire } from 'node:module'
@@ -85,20 +85,45 @@ assert.deepStrictEqual(mod.inject, ['slots'])
 const T = mod.__test
 assert.ok(T && typeof T.compose === 'function' && typeof T.summaryOf === 'function', '应导出纯函数供单测')
 
-// ---- 1. 消息格式：Markdown（引用 N：+ 代码块 + 追问：）------------------------------
+// ---- 1. 消息格式：Markdown（> 引用N：+ 代码块 + 追问：）------------------------------------
 
 const items = [
   { id: 'a', quoted: '第一段被引用的原文', ask: '这句里的「它」指什么？' },
   { id: 'b', quoted: '第二段 <带尖括号> & 和与号', ask: '' },
 ]
 const composed = T.compose('这是我的正文', items)
-assert.ok(composed.startsWith('引用 1：\n```\n'), '第一条必须是「引用 1：」+ 代码块：' + JSON.stringify(composed.slice(0, 30)))
-assert.ok(composed.includes('引用 2：'), '多条按序号排')
+assert.ok(
+  composed.startsWith('> 引用1：\n```\n第一段被引用的原文'),
+  '第一条必须是「> 引用1：」+ 代码块（只有标签行带 >）：' + JSON.stringify(composed.slice(0, 40))
+)
+assert.ok(composed.includes('> 引用2：'), '多条按序号排')
 assert.ok(composed.endsWith('这是我的正文'), '正文跟在引用后面')
+// 两条之间必须有一条空行，而且空行里刻意留一个空格：
+// dsh 渲染消息时会把紧贴引用的 "\n\n" 换成单个空格（引用是行内卡片），裸空行会被吃掉，
+// 结果就是上一句追问和「引用2：」挤在同一行。
+assert.ok(
+  composed.includes('？\n \n> 引用2：'),
+  '两条引用之间要有一条空行（空行里带一个空格）不被宿主吃掉：' + JSON.stringify(composed.slice(-180))
+)
+assert.deepStrictEqual(
+  composed.split('\n').filter((line) => line.startsWith('>')),
+  ['> 引用1：', '> 引用2：'],
+  '只有「引用N：」这几行带 >，原文/追问/分隔空行都不带'
+)
 assert.strictEqual((composed.match(/```/g) || []).length, 4, '两条各一对代码块围栏')
 assert.strictEqual((composed.match(/追问：/g) || []).length, 1, '没写追问的条目不写「追问：」')
-assert.ok(composed.includes('追问：这句里的「它」指什么？'), '追问紧跟代码块')
-assert.ok(composed.includes('第二段 <带尖括号> & 和与号'), 'Markdown 不做转义，原文原样进代码块')
+assert.ok(composed.includes('```\n追问：这句里的「它」指什么？'), '追问紧跟在代码块后面，且不在引用里')
+assert.ok(composed.includes('\n第二段 <带尖括号> & 和与号\n'), 'Markdown 不做转义，原文原样进代码块')
+// 只有标签行带 `>`：引用卡片是压缩显示的（长文本省略），原文/追问进了卡片就看不清了
+const multiLine = T.composeItem({ quoted: '第一行\n\n第三行', ask: '追问第一行\n追问第二行' }, 0)
+const mlLines = multiLine.split('\n')
+assert.strictEqual(mlLines[0], '> 引用1：', '第一行就是「> 引用1：」：' + JSON.stringify(multiLine))
+assert.ok(
+  mlLines.slice(1).every((line) => !line.startsWith('>')),
+  '除了标签行，其余行都不能带 >（否则会被当成引用卡片、原文被压缩省略）：' + JSON.stringify(multiLine)
+)
+assert.ok(multiLine.includes('第一行\n\n第三行'), '原文里的空行原样保留，不做改写：' + JSON.stringify(multiLine))
+assert.ok(multiLine.includes('追问：追问第一行\n追问第二行'), '多行追问原样保留，不加 >')
 // 只有引用、没打字
 const onlyQuotes = T.compose('', items)
 assert.ok(onlyQuotes.endsWith('```'), '没有正文时消息以代码块收尾：' + JSON.stringify(onlyQuotes.slice(-8)))
@@ -325,7 +350,7 @@ await act(async () => {
   await new Promise((r) => setTimeout(r, 0))
 })
 assert.strictEqual(setDrafts.length, 1, '提交前应把带引用的草稿写回输入框，实际 ' + setDrafts.length + ' 次')
-assert.ok(setDrafts[0].includes('引用 1：\n```\n要追问的原文\n```'), '写回的是 Markdown 引用块：' + JSON.stringify(setDrafts[0]))
+assert.ok(setDrafts[0].includes('> 引用1：\n```\n要追问的原文\n```'), '写回的是 Markdown 引用：' + JSON.stringify(setDrafts[0]))
 assert.ok(setDrafts[0].endsWith('我的正文'), '正文要留在消息里：' + setDrafts[0])
 assert.strictEqual(T.store.items(SESSION).length, 0, '注入后待发送列表清空')
 assert.deepStrictEqual(submits, ['original'], '宿主原本的提交仍要被执行')
@@ -343,7 +368,7 @@ await act(async () => {
   ed.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
 })
 assert.strictEqual(setDrafts.length, 1, '编辑器里回车应触发注入，实际 ' + setDrafts.length + ' 次')
-assert.ok(setDrafts[0].includes('引用 1：\n```\n回车注入的原文\n```'), '注入的是 Markdown 引用块：' + JSON.stringify(setDrafts[0]))
+assert.ok(setDrafts[0].includes('> 引用1：\n```\n回车注入的原文\n```'), '注入的是 Markdown 引用：' + JSON.stringify(setDrafts[0]))
 assert.ok(setDrafts[0].endsWith('正文'), '正文保留')
 assert.strictEqual(T.store.items(SESSION).length, 0, '注入后待发送列表清空')
 
@@ -388,7 +413,7 @@ await act(async () => {
   click(sendBtn)
 })
 assert.strictEqual(setDrafts.length, 1, '点发送按钮应触发注入，实际 ' + setDrafts.length + ' 次')
-assert.ok(setDrafts[0].includes('按钮注入的原文'), '引用块写进草稿：' + JSON.stringify(setDrafts[0]))
+assert.ok(setDrafts[0].includes('按钮注入的原文'), '引用写进草稿：' + JSON.stringify(setDrafts[0]))
 assert.strictEqual(T.store.items(SESSION).length, 0, '注入后待发送列表清空')
 
 // 附件/命令等别的按钮点了不该注入；禁用的发送按钮点了也不该注入
@@ -766,8 +791,8 @@ await act(async () => {
 })
 ed.removeEventListener('keydown', hostEnter)
 assert.ok(
-  host.submitted && host.submitted.includes('引用 1：\n```\n0.2.x 里选的原文\n```'),
-  '0.2.x 宿主提交瞬间读到的草稿应已带引用块：' + JSON.stringify(host.submitted)
+  host.submitted && host.submitted.includes('> 引用1：\n```\n0.2.x 里选的原文\n```'),
+  '0.2.x 宿主提交瞬间读到的草稿应已带引用：' + JSON.stringify(host.submitted)
 )
 assert.ok(host.submitted.endsWith('我的 0.2.x 正文'), '正文保留：' + JSON.stringify(host.submitted))
 assert.strictEqual(host.submitted.includes(T.sentinel), false, '发出去的消息里不能残留哨兵')
@@ -791,7 +816,7 @@ for (const phase of ['claimed', 'adjudicating', 'submitting', 'queue', 'steer'])
     ed.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     await new Promise((r) => setTimeout(r, 0))
   })
-  assert.ok(!String(busy.submitted || '').includes('引用 1：'), `phase=${phase} 时不该注入引用块，实际：` + JSON.stringify(busy.submitted))
+  assert.ok(!String(busy.submitted || '').includes('> 引用1：'), `phase=${phase} 时不该注入引用，实际：` + JSON.stringify(busy.submitted))
   assert.strictEqual(T.store.items(SESSION).length, 1, `phase=${phase} 时引用必须留着（不能静默丢）`)
   assert.strictEqual(busy.setDraftCalls, 0, `phase=${phase} 时也不该写哨兵`)
   await act(async () => {
@@ -828,7 +853,7 @@ await act(async () => {
 })
 ed.removeEventListener('keydown', legacyEnter)
 assert.ok(
-  String(legacyHost.submitted || '').includes('引用 1：\n```\n0.1.x 兼容原文\n```'),
+  String(legacyHost.submitted || '').includes('> 引用1：\n```\n0.1.x 兼容原文\n```'),
   '只有 props.input 的旧通道也要能注入：' + JSON.stringify(legacyHost.submitted)
 )
 assert.ok(String(legacyHost.submitted || '').endsWith('旧版正文'), '旧通道正文保留')

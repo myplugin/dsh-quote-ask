@@ -197,24 +197,27 @@ ${popupCss}
 <div class="stage">
   <span class="tag">${themeLabel} · 真组件 + dsh 真实 token</span>
 
-  <span class="h">① 选中 AI 回复里的文字 → 下面贴出一行（输入框 + 按钮），回车加入</span>
+  <span class="h">① 选中 AI 回复里的文字 → 选区旁只出一个小图标（不抢焦点、不碰选区；鼠标划上去看悬停态）</span>
   <div class="ai">Agent 跑完一轮后，把结论写在这里：服务已经重启，三个容器都起来了。</div>
+  <div class="trigger-slot">${triggerMarkup}</div>
+
+  <span class="h">② 点一下小图标才出输入框（输入框 + 按钮），回车加入待发送</span>
   <div class="popup-slot">${popupMarkup}</div>
 
-  <span class="h">② 待发送条（输入框上方 · 折叠态）：最新那条追问 + 数量，点一下展开</span>
+  <span class="h">③ 待发送条（输入框上方 · 折叠态）：最新那条追问 + 数量，点一下展开</span>
   <div class="composer-stack" id="stack-collapsed">
     ${collapsedMarkup}
     <div class="card-wrap"><div class="card"><input placeholder="输入消息…" disabled><button>发送</button></div></div>
   </div>
 
-  <span class="h">③ 点开之后（展开态）：全部条目、逐条删、全部清空</span>
+  <span class="h">④ 点开之后（展开态）：全部条目、逐条删、全部清空</span>
   <div class="composer-stack expanded" id="stack-expanded">
     ${expandedMarkup}
     <div class="card-wrap"><div class="card"><input placeholder="输入消息…" disabled><button>发送</button></div></div>
   </div>
 
-  <p class="note">发送时拼成 Markdown（引用 N：+ 代码块原文 + 追问：）随消息一起发出；
-  消息里就是普通 Markdown，由 dsh 自己渲染 —— 本插件不再覆盖消息气泡。</p>
+  <p class="note">发送时拼成 Markdown（> 引用N：+ 代码块原文 + 追问：）随消息一起发出；
+  只有「引用N：」那行带 &gt;，由 dsh 渲染成引用标签；原文照旧是完整的代码块 —— 本插件不再覆盖消息气泡。</p>
 </div>
 <script>
 // 用真实排版算一遍选区高亮的位置（插件在真机上就是这么画的，这里只是把结果静态化方便看）
