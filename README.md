@@ -122,7 +122,7 @@ node tools/install.mjs --profile web
 # 等价的手动命令（link 模式：源码在你手上，改完硬刷新即可）：
 dsh plugin --profile web add D:/Code/dsh-plugins/dsh-quote-ask
 # 或从远程装：
-dsh plugin --profile web add git+https://gitee.com/xplugins/dsh-quote-ask.git
+dsh plugin --profile web add git+ssh://git@gitee.com/xplugins/dsh-quote-ask.git
 # 卸载：
 dsh plugin --profile web remove dsh-quote-ask
 ```
