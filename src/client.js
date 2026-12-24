@@ -37,6 +37,8 @@ window.__ModuleLoader__.load({
     // ---- 常量 ------------------------------------------------------------------
 
     var PLUGIN = "dsh-quote-ask";
+    // 插件版本：必须与 package.json 的 version 一致（冒烟测试会断言）。
+    var PLUGIN_VERSION = "0.1.0";
     var FENCE = "```";
     // 草稿哨兵：宿主在草稿 trim 为空时会把发送按钮置灰；只有引用、没打字时靠它让发送可用。
     // U+2063 不是 JS 的 WhiteSpace，trim() 去不掉它，发送前再剥掉。
@@ -202,6 +204,491 @@ window.__ModuleLoader__.load({
       };
     })();
 
+    // ---- 检查更新：SemVer / Gitee API / 缓存 / store ------------------------------
+    //
+    // 本段只做无界面核心逻辑（阶段 1）：版本解析与比较、GitHub 式 API 数据挑选、
+    // 24 小时 localStorage 缓存、以及给阶段 2 设置页用的 updateStore。
+    // 所有网络与存储访问都包在 try/catch 或 Promise 拒绝里，绝不抛出到调用方。
+
+    var UPDATE_REPO = "xplugins/dsh-quote-ask";
+    var UPDATE_WEB_BASE = "https://gitee.com/" + UPDATE_REPO;
+    var UPDATE_RELEASES_URL = "https://gitee.com/api/v5/repos/" + UPDATE_REPO + "/releases?per_page=100";
+    var UPDATE_TAGS_URL = "https://gitee.com/api/v5/repos/" + UPDATE_REPO + "/tags?per_page=100";
+    var UPDATE_CACHE_KEY = "dsh-quote-ask:update-check:v1";
+    var UPDATE_CACHE_TTL = 24 * 60 * 60 * 1000;
+    var UPDATE_TIMEOUT = 10000;
+
+    // tag 形如 v0.2.0 / 0.2.0 / v1.0.0-beta.1（忽略 +build）；非法返回 null。
+    function parseVersion(text) {
+      if (typeof text !== "string") return null;
+      var s = text.trim();
+      if (!s) return null;
+      if (s.charAt(0) === "v" || s.charAt(0) === "V") s = s.slice(1);
+      var plus = s.indexOf("+");
+      if (plus >= 0) s = s.slice(0, plus);
+      var dash = s.indexOf("-");
+      var core = dash >= 0 ? s.slice(0, dash) : s;
+      var pre = dash >= 0 ? s.slice(dash + 1) : "";
+      var m = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(core);
+      if (!m) return null;
+      if (dash >= 0) {
+        if (!/^[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*$/.test(pre)) return null;
+        var ids = pre.split(".");
+        for (var i = 0; i < ids.length; i++) {
+          // SemVer：纯数字的预发布标识符不得有前导零
+          if (/^\d+$/.test(ids[i]) && ids[i].length > 1 && ids[i].charAt(0) === "0") return null;
+        }
+      }
+      return { major: +m[1], minor: +m[2], patch: +m[3], pre: pre };
+    }
+
+    function formatVersion(v) {
+      return v.major + "." + v.minor + "." + v.patch + (v.pre ? "-" + v.pre : "");
+    }
+
+    function toParsedVersion(v) {
+      if (v && typeof v === "object" && typeof v.major === "number") return v;
+      return parseVersion(v);
+    }
+
+    function comparePre(a, b) {
+      var pa = a ? String(a).split(".") : [];
+      var pb = b ? String(b).split(".") : [];
+      if (pa.length === 0 && pb.length === 0) return 0;
+      if (pa.length === 0) return 1; // 无预发布 > 有预发布
+      if (pb.length === 0) return -1;
+      var n = Math.min(pa.length, pb.length);
+      for (var i = 0; i < n; i++) {
+        var x = pa[i];
+        var y = pb[i];
+        if (x === y) continue;
+        var xn = /^\d+$/.test(x);
+        var yn = /^\d+$/.test(y);
+        if (xn && yn) {
+          var xs = x.replace(/^0+(?=\d)/, "");
+          var ys = y.replace(/^0+(?=\d)/, "");
+          if (xs.length !== ys.length) return xs.length < ys.length ? -1 : 1;
+          if (xs !== ys) return xs < ys ? -1 : 1;
+          continue;
+        }
+        if (xn !== yn) return xn ? -1 : 1; // 数字标识符 < 字母数字标识符
+        return x < y ? -1 : 1;
+      }
+      if (pa.length === pb.length) return 0;
+      return pa.length < pb.length ? -1 : 1;
+    }
+
+    // SemVer 优先级比较；入参可为字符串或 parseVersion 的结果。无效入参返回 0。
+    function compareVersions(a, b) {
+      var pa = toParsedVersion(a);
+      var pb = toParsedVersion(b);
+      if (!pa || !pb) return 0;
+      if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1;
+      if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1;
+      if (pa.patch !== pb.patch) return pa.patch < pb.patch ? -1 : 1;
+      return comparePre(pa.pre || "", pb.pre || "");
+    }
+
+    function currentParsed(currentVersion) {
+      return parseVersion(
+        currentVersion === undefined || currentVersion === null || currentVersion === ""
+          ? PLUGIN_VERSION
+          : currentVersion
+      );
+    }
+
+    // 从 Gitee releases 数组里挑出 semver 最高的可用项（跳过 prerelease 标记、非法 tag，
+    // 以及本地为正式版时的预发布 tag）。
+    function pickLatestRelease(releases, currentVersion) {
+      if (!Array.isArray(releases)) return null;
+      var cur = currentParsed(currentVersion);
+      if (!cur) return null;
+      var best = null;
+      var bestVer = null;
+      for (var i = 0; i < releases.length; i++) {
+        var r = releases[i];
+        if (!r || typeof r !== "object") continue;
+        if (r.prerelease === true) continue;
+        var tag = typeof r.tag_name === "string" ? r.tag_name : "";
+        var ver = parseVersion(tag);
+        if (!ver) continue;
+        if (cur.pre === "" && ver.pre !== "") continue;
+        if (best && compareVersions(ver, bestVer) <= 0) continue;
+        best = {
+          version: formatVersion(ver),
+          tag: tag,
+          name: typeof r.name === "string" ? r.name : "",
+          url: UPDATE_WEB_BASE + "/releases/tag/" + tag,
+        };
+        bestVer = ver;
+      }
+      return best;
+    }
+
+    // releases 没有可用项时回退到 tags 数组；过滤规则与 releases 一致。
+    function pickLatestTag(tags, currentVersion) {
+      if (!Array.isArray(tags)) return null;
+      var cur = currentParsed(currentVersion);
+      if (!cur) return null;
+      var best = null;
+      var bestVer = null;
+      for (var i = 0; i < tags.length; i++) {
+        var item = tags[i];
+        if (!item || typeof item !== "object") continue;
+        var tag = typeof item.name === "string" ? item.name : "";
+        var ver = parseVersion(tag);
+        if (!ver) continue;
+        if (cur.pre === "" && ver.pre !== "") continue;
+        if (best && compareVersions(ver, bestVer) <= 0) continue;
+        best = {
+          version: formatVersion(ver),
+          tag: tag,
+          name: "",
+          url: UPDATE_WEB_BASE + "/tree/" + tag,
+        };
+        bestVer = ver;
+      }
+      return best;
+    }
+
+    function browserFetch() {
+      try {
+        if (typeof window !== "undefined" && window && typeof window.fetch === "function") {
+          return function (url, init) {
+            return window.fetch(url, init);
+          };
+        }
+      } catch (e) {
+        /* ignore */
+      }
+      return null;
+    }
+
+    function makeNow(now) {
+      if (typeof now === "function") {
+        return function () {
+          try {
+            return now();
+          } catch (e) {
+            return Date.now();
+          }
+        };
+      }
+      if (typeof now === "number" && isFinite(now)) {
+        return function () {
+          return now;
+        };
+      }
+      return function () {
+        return Date.now();
+      };
+    }
+
+    function shortError(err) {
+      var msg = "";
+      try {
+        if (err && typeof err === "object" && typeof err.message === "string") msg = err.message;
+        else msg = String(err == null ? "" : err);
+      } catch (e) {
+        msg = "";
+      }
+      msg = msg.replace(/\s+/g, " ").trim();
+      if (!msg) msg = "unknown";
+      return msg.length > 120 ? msg.slice(0, 120) : msg;
+    }
+
+    function fetchJson(fetchImpl, url) {
+      return new Promise(function (resolve, reject) {
+        var done = false;
+        var timer = 0;
+        var controller = null;
+        try {
+          if (typeof AbortController === "function") controller = new AbortController();
+        } catch (e) {
+          controller = null;
+        }
+        function finish(fn, val) {
+          if (done) return;
+          done = true;
+          if (timer) {
+            clearTimeout(timer);
+            timer = 0;
+          }
+          fn(val);
+        }
+        if (controller) {
+          try {
+            timer = setTimeout(function () {
+              try {
+                controller.abort();
+              } catch (e) {
+                /* ignore */
+              }
+              finish(reject, new Error("timeout"));
+            }, UPDATE_TIMEOUT);
+          } catch (e) {
+            timer = 0;
+          }
+        }
+        var init = { headers: { accept: "application/json" } };
+        if (controller) init.signal = controller.signal;
+        var pending;
+        try {
+          pending = Promise.resolve(fetchImpl(url, init));
+        } catch (e) {
+          finish(reject, e == null ? new Error("network") : e);
+          return;
+        }
+        pending.then(
+          function (res) {
+            if (!res || typeof res !== "object") {
+              finish(reject, new Error("network"));
+              return;
+            }
+            var ok =
+              typeof res.ok === "boolean"
+                ? res.ok
+                : typeof res.status === "number"
+                  ? res.status >= 200 && res.status < 300
+                  : true;
+            if (!ok) {
+              finish(reject, new Error("http " + (res.status != null ? res.status : "error")));
+              return;
+            }
+            var json;
+            try {
+              if (typeof res.json !== "function") throw new Error("no json");
+              json = res.json();
+            } catch (e) {
+              finish(reject, new Error("invalid json"));
+              return;
+            }
+            Promise.resolve(json).then(
+              function (data) {
+                if (!Array.isArray(data)) {
+                  finish(reject, new Error("invalid json"));
+                  return;
+                }
+                finish(resolve, data);
+              },
+              function () {
+                finish(reject, new Error("invalid json"));
+              }
+            );
+          },
+          function (err) {
+            finish(reject, err == null ? new Error("network") : err);
+          }
+        );
+      });
+    }
+
+    // 查一次更新：先 releases，无可用的再 tags；绝不 reject。
+    // 成功：{ status: "update-available" | "up-to-date" | "no-release", current,
+    //         latestVersion, latestTag, releaseName, url, checkedAt }
+    // 失败：{ status: "error", current, error, checkedAt }
+    function checkForUpdate(opts) {
+      opts = opts || {};
+      var current =
+        typeof opts.current === "string" && opts.current ? opts.current : PLUGIN_VERSION;
+      var nowFn = makeNow(opts.now);
+      function fail(reason) {
+        return { status: "error", current: current, error: reason, checkedAt: nowFn() };
+      }
+      var cur = parseVersion(current);
+      if (!cur) return Promise.resolve(fail("invalid current"));
+      var fetchImpl = typeof opts.fetchImpl === "function" ? opts.fetchImpl : browserFetch();
+      if (!fetchImpl) return Promise.resolve(fail("unavailable"));
+      return fetchJson(fetchImpl, UPDATE_RELEASES_URL)
+        .then(function (releases) {
+          var rel = pickLatestRelease(releases, current);
+          if (rel) return rel;
+          return fetchJson(fetchImpl, UPDATE_TAGS_URL).then(function (tags) {
+            return pickLatestTag(tags, current);
+          });
+        })
+        .then(
+          function (picked) {
+            if (!picked) {
+              return {
+                status: "no-release",
+                current: current,
+                latestVersion: null,
+                latestTag: null,
+                releaseName: null,
+                url: null,
+                checkedAt: nowFn(),
+              };
+            }
+            var latest = parseVersion(picked.version);
+            var newer = latest ? compareVersions(latest, cur) > 0 : false;
+            return {
+              status: newer ? "update-available" : "up-to-date",
+              current: current,
+              latestVersion: picked.version,
+              latestTag: picked.tag,
+              releaseName: picked.name,
+              url: picked.url,
+              checkedAt: nowFn(),
+            };
+          },
+          function (err) {
+            return fail(shortError(err));
+          }
+        );
+    }
+
+    function getLocalStorage() {
+      try {
+        if (typeof window === "undefined" || !window) return null;
+        var ls = window.localStorage;
+        if (!ls || typeof ls.getItem !== "function") return null;
+        return ls;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function isSuccessStatus(status) {
+      return status === "update-available" || status === "up-to-date" || status === "no-release";
+    }
+
+    // 读缓存：TTL 按 result.checkedAt 算；损坏 / 过期 / error 结果一律当没有。
+    function readUpdateCache(now) {
+      try {
+        var ls = getLocalStorage();
+        if (!ls) return null;
+        var raw = ls.getItem(UPDATE_CACHE_KEY);
+        if (!raw) return null;
+        var data = JSON.parse(raw);
+        if (!data || typeof data !== "object") return null;
+        if (!isSuccessStatus(data.status)) return null;
+        if (typeof data.checkedAt !== "number" || !isFinite(data.checkedAt)) return null;
+        if (typeof data.current !== "string") return null;
+        var t = typeof now === "number" && isFinite(now) ? now : Date.now();
+        if (t - data.checkedAt > UPDATE_CACHE_TTL) return null;
+        return data;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    // 只写成功结果；局部存储缺失 / 抛错（隐私模式、配额满）都静默跳过。
+    function writeUpdateCache(result) {
+      try {
+        if (!result || !isSuccessStatus(result.status)) return false;
+        var ls = getLocalStorage();
+        if (!ls || typeof ls.setItem !== "function") return false;
+        ls.setItem(UPDATE_CACHE_KEY, JSON.stringify(result));
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    // 检查更新状态：沿用 store 的 subscribe / getSnapshot，供 useSyncExternalStore 直接用。
+    // 快照：{ phase: "idle" | "checking" | "done", result: null | <checkForUpdate 结果> }
+    var updateStore = (function () {
+      var snapshot = { phase: "idle", result: null };
+      var subs = new Set();
+      var seq = 0;
+
+      function emit() {
+        subs.forEach(function (fn) {
+          fn();
+        });
+      }
+
+      function setSnapshot(phase, result) {
+        if (snapshot.phase === phase && snapshot.result === result) return;
+        snapshot = { phase: phase, result: result };
+        emit();
+      }
+
+      function resolveFetch(opts) {
+        if (opts && typeof opts.fetchImpl === "function") return opts.fetchImpl;
+        return browserFetch();
+      }
+
+      function run(force, opts) {
+        opts = opts || {};
+        var nowFn = makeNow(opts.now);
+        var current =
+          typeof opts.current === "string" && opts.current ? opts.current : PLUGIN_VERSION;
+        if (!force) {
+          var cached = readUpdateCache(nowFn());
+          if (cached) {
+            seq++; // 让仍在途的旧请求作废
+            setSnapshot("done", cached);
+            return Promise.resolve(cached);
+          }
+        }
+        var fetchImpl = resolveFetch(opts);
+        // 自动检查在没有 fetch 可用时保持原状态（通常还是 idle）；刷新则照常走一遍并落到 error。
+        if (!fetchImpl && !force) return Promise.resolve(null);
+        var mySeq = ++seq;
+        setSnapshot("checking", null);
+        var pending;
+        try {
+          pending = checkForUpdate({ current: current, fetchImpl: fetchImpl, now: nowFn });
+        } catch (e) {
+          pending = Promise.resolve({
+            status: "error",
+            current: current,
+            error: shortError(e),
+            checkedAt: nowFn(),
+          });
+        }
+        return Promise.resolve(pending)
+          .catch(function (err) {
+            return {
+              status: "error",
+              current: current,
+              error: shortError(err),
+              checkedAt: nowFn(),
+            };
+          })
+          .then(function (result) {
+            if (mySeq !== seq) return result; // 已被更新的检查取代：不发布、不写缓存
+            if (result && result.status !== "error") writeUpdateCache(result);
+            setSnapshot("done", result || null);
+            return result;
+          });
+      }
+
+      return {
+        subscribe: function (fn) {
+          subs.add(fn);
+          return function () {
+            subs.delete(fn);
+          };
+        },
+        getSnapshot: function () {
+          return snapshot;
+        },
+        // 仅供测试：把快照拍回初始 idle 态。正常代码绝不调用；不动 seq 之外的任何状态，
+        // 也不改变 run / refresh / auto 的语义（seq++ 让在途旧请求照样作废）。
+        __resetForTest: function () {
+          seq++;
+          setSnapshot("idle", null);
+        },
+        auto: function (opts) {
+          try {
+            return run(false, opts);
+          } catch (e) {
+            return Promise.resolve(null);
+          }
+        },
+        refresh: function (opts) {
+          try {
+            return run(true, opts);
+          } catch (e) {
+            return Promise.resolve(null);
+          }
+        },
+      };
+    })();
+
     // 组件外的“最新值”快照：原生浮层和捕获阶段的键盘监听都要用它。
     var live = { sessionId: null, inputActions: null, draft: "", phase: "plain" };
 
@@ -229,6 +716,8 @@ window.__ModuleLoader__.load({
       '<path d="M3.5 3.2v9.6"/><path d="M6.4 5.4h6.1"/><path d="M6.4 8.4h6.1"/><path d="M6.4 11.4h3.4"/>';
     var ICON_ENTER = '<path d="M8 13.2V3.6"/><path d="M4.3 7.3L8 3.6l3.7 3.7"/>';
     var ICON_X = '<path d="M4.5 4.5l7 7"/><path d="M11.5 4.5l-7 7"/>';
+    // 设置页「检查更新」按钮：单圈箭头（feather rotate-cw 均匀缩放到 16 格）
+    var ICON_REFRESH = '<path d="M14.82 3.04v3.72h-3.72"/><path d="M13.26 9.86a5.58 5.58 0 1 1-1.31-5.8L14.82 6.76"/>';
 
     function icon(paths, size) {
       return h("svg", {
@@ -998,6 +1487,142 @@ window.__ModuleLoader__.load({
       );
     }
 
+    // ---- 设置页（dsh 设置面板的 settings.section）：版本 + 更新检查 -------------------
+    //
+    // 只读渲染 updateStore 的当前快照：auto() 已在 apply 启动时跑过（有 24h 缓存就直接用），
+    // 挂载时绝不再发请求 —— 打开设置页永远不触发网络。「检查更新」按钮是唯一的手动入口。
+
+    function formatClock(ts) {
+      try {
+        var d = new Date(ts);
+        function p2(n) {
+          return (n < 10 ? "0" : "") + n;
+        }
+        return p2(d.getHours()) + ":" + p2(d.getMinutes());
+      } catch (e) {
+        return "";
+      }
+    }
+
+    function SettingsSection() {
+      var snapshot = useSyncExternalStore(updateStore.subscribe, updateStore.getSnapshot);
+      var checking = snapshot.phase === "checking";
+      var result = snapshot.result || null;
+      // 展示态优先级：checking > result.status > idle（还没查过 / 环境没有 fetch）
+      var state = checking ? "checking" : result && result.status ? result.status : "idle";
+
+      function onCheck() {
+        try {
+          var p = updateStore.refresh();
+          if (p && typeof p.catch === "function") p.catch(function () {});
+        } catch (e) {
+          /* refresh 内部已兜底不 reject，这里只是双保险 */
+        }
+      }
+
+      // 状态正文（checking 之外都读最近一次 result）。单项 text 时不加 key，
+      // 多项时经过 h.apply 摊平成独立的 children，同样不踩 React 的数组 key 警告。
+      var text;
+      if (state === "checking") {
+        text = [t("正在检查更新…", "Checking for updates…")];
+      } else if (state === "update-available") {
+        var lv = result.latestVersion ? String(result.latestVersion) : "";
+        text = [
+          t("发现新版本 ", "New version available: "),
+          lv ? h("strong", { className: "qa-set-new" }, "v" + lv) : null,
+          typeof result.url === "string" && result.url
+            ? h(
+                "a",
+                {
+                  className: "qa-set-link",
+                  href: result.url,
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                  title: result.releaseName || undefined,
+                },
+                t("查看发布页", "View release")
+              )
+            : null,
+        ];
+      } else if (state === "up-to-date") {
+        text = [
+          result.latestVersion
+            ? t("已是最新版本（v" + result.latestVersion + "）", "Up to date (v" + result.latestVersion + ")")
+            : t("已是最新版本", "Up to date"),
+        ];
+      } else if (state === "no-release") {
+        text = [t("暂无发布版本", "No release published yet")];
+      } else if (state === "error") {
+        text = [
+          t("检查更新失败：", "Update check failed: "),
+          h("span", { className: "qa-set-err" }, String(result.error || "unknown")),
+        ];
+      } else {
+        text = [t("尚未检查更新", "Not checked yet")];
+      }
+
+      var checkedAt =
+        result && typeof result.checkedAt === "number" && isFinite(result.checkedAt)
+          ? formatClock(result.checkedAt)
+          : "";
+
+      return h.apply(
+        null,
+        [
+          "div",
+          { className: "qa-set" },
+          h(
+            "div",
+            { className: "qa-set-head" },
+            h("div", { className: "qa-set-title" }, t("引用追问", "Quote Ask")),
+            h(
+              "span",
+              { className: "qa-set-ver" },
+              h("span", { className: "qa-set-ver-label" }, t("当前版本", "Version")),
+              h("span", { className: "qa-set-ver-num" }, "v" + PLUGIN_VERSION)
+            )
+          ),
+          h(
+            "p",
+            { className: "qa-set-desc" },
+            t(
+              "在 AI 的回复里选中文字，点小图标写追问；待发送的引用会随下一条消息一起发出。",
+              "Select text in an AI reply, click the icon to write a follow-up; pending quotes go out with your next message."
+            )
+          ),
+          h.apply(null, [
+            "div",
+            { className: "qa-set-card" },
+            h.apply(null, [
+              "div",
+              { className: "qa-set-status", "data-qa-status": state, "aria-live": "polite" },
+              h("span", { className: "qa-set-dot", "aria-hidden": "true" }),
+              h.apply(null, ["div", { className: "qa-set-text" }].concat(text)),
+            ]),
+            h(
+              "div",
+              { className: "qa-set-foot" },
+              checkedAt
+                ? h("span", { className: "qa-set-time" }, t("上次检查 ", "Last checked ") + checkedAt)
+                : null,
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "qa-set-btn",
+                  disabled: checking,
+                  "aria-busy": checking ? "true" : undefined,
+                  onClick: onCheck,
+                },
+                icon(ICON_REFRESH, 14),
+                t("检查更新", "Check for updates")
+              )
+            ),
+          ]),
+        ]
+      );
+    }
+
     // ---- 样式（全部走 dsh 主题变量，深浅色各自成立）-------------------------------
 
     var CSS = [
@@ -1046,6 +1671,34 @@ window.__ModuleLoader__.load({
       ".qa-clear-all{border:0;border-radius:7px;background:transparent;padding:4px 8px;cursor:pointer;",
       "color:var(--dsw-alias-label-secondary,#61666b);font-family:inherit;font-size:12px}",
       ".qa-clear-all:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.06))}",
+      // ---- 设置页（settings.section）：版本 + 更新检查。窄容器可折行，颜色全走主题变量 ----
+      ".qa-set{list-style:none;color:var(--dsw-alias-label-primary,#1f1f1f);font-size:13px;line-height:20px}",
+      ".qa-set-head{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}",
+      ".qa-set-title{font-weight:600;font-size:14px;line-height:20px}",
+      ".qa-set-ver{flex:none;display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.1));border-radius:999px;background:var(--dsw-alias-bg-layer-1,rgba(0,0,0,.03))}",
+      ".qa-set-ver-label{color:var(--dsw-alias-label-tertiary,#8a8f98);font-size:12px;line-height:18px}",
+      ".qa-set-ver-num{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:18px}",
+      ".qa-set-desc{margin:6px 0 0;color:var(--dsw-alias-label-tertiary,#8a8f98);font-size:12px;line-height:18px;overflow-wrap:anywhere}",
+      ".qa-set-card{margin-top:10px;padding:11px 12px;border:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.1));border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1,rgba(0,0,0,.03))}",
+      ".qa-set-status{display:flex;align-items:flex-start;gap:8px;min-width:0}",
+      ".qa-set-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--dsw-alias-label-tertiary,#8a8f98);margin-top:6px}",
+      ".qa-set-status[data-qa-status=checking] .qa-set-dot{background:var(--dsw-alias-state-business-primary,#4d6bfe);animation:qa-pulse 1.1s ease-in-out infinite}",
+      ".qa-set-status[data-qa-status=update-available] .qa-set-dot{background:var(--dsw-alias-state-success-primary,#3d7a4e)}",
+      ".qa-set-status[data-qa-status=up-to-date] .qa-set-dot{background:var(--dsw-alias-state-success-primary,#3d7a4e)}",
+      ".qa-set-status[data-qa-status=error] .qa-set-dot{background:var(--dsw-alias-state-error-primary,#8a4f45)}",
+      // checking 的克制加载态：只让状态点缓缓呼吸，文字与布局都不动
+      "@keyframes qa-pulse{0%,100%{opacity:1}50%{opacity:.35}}",
+      ".qa-set-text{min-width:0;overflow-wrap:anywhere}",
+      ".qa-set-new{font-weight:600}",
+      ".qa-set-link{margin-left:4px;color:var(--dsw-alias-link,#4176e6);text-decoration:none;border-radius:3px}",
+      ".qa-set-link:hover{text-decoration:underline}",
+      ".qa-set-link:focus-visible,.qa-set-btn:focus-visible{outline:2px solid var(--dsw-alias-state-info-primary,#4a7dd6);outline-offset:2px}",
+      ".qa-set-err{color:var(--dsw-alias-label-danger,var(--dsw-alias-state-error-primary,#8a4f45))}",
+      ".qa-set-foot{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;margin-top:10px}",
+      ".qa-set-time{flex:1 1 auto;min-width:0;color:var(--dsw-alias-label-tertiary,#8a8f98);font-size:11px;line-height:16px;overflow-wrap:anywhere}",
+      ".qa-set-btn{flex:none;display:inline-flex;align-items:center;gap:6px;margin-left:auto;padding:5px 12px;border:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.12));border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-secondary,#61666b);font-family:inherit;font-size:12px;line-height:18px;cursor:pointer;outline:none;transition:background-color .12s ease,color .12s ease}",
+      ".qa-set-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.06));color:var(--dsw-alias-label-primary,inherit)}",
+      ".qa-set-btn:disabled{color:var(--dsw-alias-label-tertiary,#8a8f98);cursor:default}",
     ].join("");
 
     // ---- 装配 -------------------------------------------------------------------
@@ -1072,7 +1725,29 @@ window.__ModuleLoader__.load({
         return slots.register({ name: "conversation.input.dock", id: "quote-ask-dock", order: 19 }, Dock);
       });
 
+      // 设置面板里的一页：版本号 + 更新检查。label 传 thunk（宿主每次渲染重读，切语言即跟随）；
+      // SettingsSection 只读渲染 updateStore 快照，不在挂载时再发请求。
+      slots.inject("settings.section", function () {
+        return slots.register(
+          {
+            name: "settings.section",
+            id: "quote-ask",
+            order: 80,
+            label: function () {
+              return isZh() ? "引用追问" : "Quote Ask";
+            },
+          },
+          SettingsSection
+        );
+      });
+
       console.log("[quote-ask] client ready");
+      // 启动时静默检查一次更新：有未过期缓存就直接用；没有 window.fetch（如冒烟测试的 jsdom）时什么都不发。
+      try {
+        updateStore.auto();
+      } catch (e) {
+        /* 检查更新是可选功能，绝不影响插件加载 */
+      }
     }
 
     exports.apply = apply;
@@ -1088,6 +1763,24 @@ window.__ModuleLoader__.load({
       store: store,
       flushPending: flushPending,
       live: live,
+      PLUGIN_VERSION: PLUGIN_VERSION,
+      updateCheck: {
+        parseVersion: parseVersion,
+        compareVersions: compareVersions,
+        pickLatestRelease: pickLatestRelease,
+        pickLatestTag: pickLatestTag,
+        checkForUpdate: checkForUpdate,
+      },
+      updateStore: updateStore,
+      updateStoreReset: function () {
+        try {
+          updateStore.__resetForTest();
+        } catch (e) {
+          /* ignore */
+        }
+      },
+      UPDATE_CACHE_KEY: UPDATE_CACHE_KEY,
+      UPDATE_CACHE_TTL: UPDATE_CACHE_TTL,
     };
     return module.exports;
   },

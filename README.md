@@ -76,6 +76,26 @@ Web 端和桌面客户端都能加载：客户端用独立的 `desktop` profile�
 - **宽度对齐**：dock 宽度按 `min(100% - 2*side-clearance, card-max-width)` 算，和输入框卡片严格同宽
   （预览里 700/900/1100/1500 四档实测差值 0）。
 
+## 设置页与更新检查
+
+设置面板里有一节「引用追问」，一眼能看到当前插件版本，并可以检查更新：
+
+- **版本号**：`src/client.js` 里的 `PLUGIN_VERSION` 必须与 `package.json` 的 `version` 一致，
+  `node tools/check.mjs` 会直接断言；不一致就失败。宿主半保持空实现，版本不走接口。
+- **自动检查**：插件加载时静默检查一次；成功结果按 **24 小时**缓存在 `localStorage`
+  （key `dsh-quote-ask:update-check:v1`），过期才重查；失败不缓存。缓存命中时打开设置页
+  不会发请求。设置页的「检查更新」按钮手动强制刷新。**只提示、不自动安装**。
+- **数据源**：浏览器直连 Gitee API（`Access-Control-Allow-Origin: *`）：
+  先查 `releases`（取 semver 最高的正式 release，带发布页链接）；没有可用 release 时
+  回退到 `tags` 取 semver 最高的 tag；都没有 → 显示「暂无发布版本」。
+  网络失败或非 2xx → 显示「检查更新失败」+ 简短原因，可重试。
+- **tag 约定**：`v` + SemVer，例如 `v0.2.0`（不带 `v` 的写法也识别；`latest`、`test` 这类
+  非 semver tag 忽略）。本地是正式版时忽略带 `-beta` 等后缀的预发布 tag；本地本身是预发布版时
+  才参与比较。发版流程：改 `package.json` 的 `version` → `git tag vX.Y.Z && git push origin vX.Y.Z`
+  （需要的话再在 Gitee 建同名 release）。
+- 设置页状态六种：`尚未检查更新` / `正在检查更新…` / `发现新版本 vX.Y.Z`（带发布页链接）/
+  `已是最新版本` / `暂无发布版本` / `检查更新失败`。
+
 ## 安装
 
 两个 profile 互不影响，可以只装一个，也可以都装：

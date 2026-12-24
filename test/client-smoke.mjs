@@ -8,6 +8,7 @@
 //   · 待发送区折叠态只显示最新一条追问 + 数量，点开才看全部
 //   · 消息格式是 Markdown（> 引用N：+ 代码块 + 追问：），不再覆盖 conversation.chat.node
 import path from 'node:path'
+import fs from 'node:fs'
 import assert from 'node:assert'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -172,8 +173,19 @@ mod.apply({
     return () => {}
   },
 })
-assert.deepStrictEqual(Object.keys(registered), ['conversation.input.dock'], '只应注册输入框上方的 dock')
+assert.deepStrictEqual(
+  Object.keys(registered),
+  ['conversation.input.dock', 'settings.section'],
+  '只应注册输入框上方的 dock 与设置页两个槽位'
+)
 assert.strictEqual(registered['conversation.input.dock'][0].meta.id, 'quote-ask-dock')
+// 设置页注册项：id / order / label thunk / 组件本体
+const settingsReg = registered['settings.section'][0]
+assert.strictEqual(settingsReg.meta.id, 'quote-ask')
+assert.strictEqual(settingsReg.meta.order, 80)
+assert.strictEqual(typeof settingsReg.meta.label(), 'string')
+assert.ok(settingsReg.meta.label().length > 0, '设置页 label() 应返回非空字符串')
+assert.strictEqual(typeof settingsReg.Comp, 'function', '设置页要带可渲染的组件')
 assert.ok(cleanups.length >= 2, '样式与选区监听都要挂 effect 以便卸载')
 const css = document.getElementById('dsh-quote-ask-style').textContent
 assert.ok(css.includes('.qa-dock{position:relative'), 'dock 自身不占高度')
@@ -863,6 +875,529 @@ await act(async () => {
 })
 legacyEl.remove()
 
+// ---- 11. 检查更新：版本常量 / SemVer / Gitee 数据挑选 / 网络 / 缓存 / updateStore -----------
+
+const pkg = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'package.json'), 'utf8'))
+const U = T.updateCheck
+const CACHE_KEY = T.UPDATE_CACHE_KEY
+const CACHE_TTL = T.UPDATE_CACHE_TTL
+const REPO_WEB = 'https://gitee.com/xplugins/dsh-quote-ask'
+const RELEASES_URL = 'https://gitee.com/api/v5/repos/xplugins/dsh-quote-ask/releases?per_page=100'
+const TAGS_URL = 'https://gitee.com/api/v5/repos/xplugins/dsh-quote-ask/tags?per_page=100'
+const clearUpdateCache = () => dom.window.localStorage.removeItem(CACHE_KEY)
+
+assert.ok(U && typeof U.parseVersion === 'function', '应导出 updateCheck 核心逻辑')
+assert.ok(T.updateStore && typeof T.updateStore.getSnapshot === 'function', '应导出 updateStore')
+assert.strictEqual(T.PLUGIN_VERSION, pkg.version, 'PLUGIN_VERSION 必须等于 package.json 的 version')
+assert.strictEqual(CACHE_KEY, 'dsh-quote-ask:update-check:v1', '缓存 key 固定')
+assert.strictEqual(CACHE_TTL, 24 * 60 * 60 * 1000, '缓存 TTL 是 24 小时')
+
+// 11a. parseVersion / compareVersions
+assert.deepStrictEqual(U.parseVersion('v0.2.0'), { major: 0, minor:2, patch: 0, pre: '' })
+assert.deepStrictEqual(U.parseVersion('0.2.0'), { major: 0, minor: 2, patch: 0, pre: '' }, 'v 可省略')
+assert.deepStrictEqual(U.parseVersion('V1.2.3'), { major: 1, minor: 2, patch: 3, pre: '' }, '大写 V 也接受')
+assert.deepStrictEqual(U.parseVersion('  v1.2.3  '), { major: 1, minor: 2, patch: 3, pre: '' })
+assert.deepStrictEqual(U.parseVersion('v1.2.3-beta.1'), { major: 1, minor: 2, patch: 3, pre: 'beta.1' })
+assert.deepStrictEqual(U.parseVersion('1.2.3-rc.1+20260101'), { major: 1, minor: 2, patch: 3, pre: 'rc.1' }, '忽略 +build')
+assert.deepStrictEqual(U.parseVersion('v0.2.0+abc'), { major: 0, minor: 2, patch: 0, pre: '' }, '忽略 +build')
+assert.deepStrictEqual(U.parseVersion('v0.10.0'), { major: 0, minor: 10, patch: 0, pre: '' })
+for (const bad of ['latest', 'test', 'v1.2', '1.2', 'v1.2.3.4', 'v01.2.3', 'v1.2.x', 'v1.2.3-', 'v1.2.3-01', '', '   ', null, undefined, 123]) {
+  assert.strictEqual(U.parseVersion(bad), null, '非法版本应返回 null：' + JSON.stringify(bad))
+}
+
+const cmp = U.compareVersions
+assert.strictEqual(cmp('0.1.0', '0.2.0'), -1)
+assert.strictEqual(cmp('0.2.0', '0.1.0'), 1)
+assert.strictEqual(cmp('v0.2.0', '0.2.0'), 0, 'v 前缀不影响比较')
+assert.strictEqual(cmp('0.9.0', '0.10.0'), -1, 'minor 按数值比（不是字符串比）')
+assert.strictEqual(cmp('1.0.0-alpha', '1.0.0'), -1, '预发布 < 正式')
+assert.strictEqual(cmp('1.0.0', '1.0.0-rc.1'), 1)
+assert.strictEqual(cmp('1.0.0-alpha', '1.0.0-alpha.1'), -1, '标识符多者优先级高')
+assert.strictEqual(cmp('1.0.0-alpha.1', '1.0.0-alpha.beta'), -1, '数字标识符 < 字母数字标识符')
+assert.strictEqual(cmp('1.0.0-beta.2', '1.0.0-beta.11'), -1, '纯数字标识符按数值比')
+assert.strictEqual(cmp('1.0.0-rc.1', '1.0.0-beta.11'), 1, '字母标识符按 ASCII 比')
+assert.strictEqual(cmp(U.parseVersion('0.2.0'), 'v0.2.0'), 0, '入参可为已解析对象')
+assert.strictEqual(cmp('not-a-version', '0.1.0'), 0, '无效入参不抛异常')
+
+// 11b. pickLatestRelease / pickLatestTag
+const releases = [
+  { tag_name: 'latest', name: '不是版本', prerelease: false },
+  { tag_name: 'v0.9.0', name: '旧版', prerelease: false },
+  { tag_name: 'v0.10.0', name: '新版', prerelease: false },
+  { tag_name: 'v1.0.0-beta.1', name: '预发布标记', prerelease: true },
+  { tag_name: 'v2.0.0-rc.1', name: '正式标记但 tag 是预发布', prerelease: false },
+  { tag_name: 'test', name: '非法', prerelease: false },
+  { tag_name: 'v1.2', name: '两段', prerelease: false },
+]
+assert.deepStrictEqual(U.pickLatestRelease(releases, '0.1.0'), {
+  version: '0.10.0',
+  tag: 'v0.10.0',
+  name: '新版',
+  url: REPO_WEB + '/releases/tag/v0.10.0',
+}, '当前为正式版：跳过 prerelease / 预发布 tag / 非法 tag，取 semver 最高（0.10.0 > 0.9.0）')
+// 当前本身是预发布版时，预发布 tag 才参与比较；但 prerelease === true 仍跳过
+assert.deepStrictEqual(U.pickLatestRelease([
+  { tag_name: 'v1.0.0-beta.1', name: '被标记预发布', prerelease: true },
+  { tag_name: 'v0.5.0', name: '正式', prerelease: false },
+  { tag_name: 'v1.0.0-beta.2', name: '预发布2', prerelease: false },
+], '1.0.0-beta.1'), {
+  version: '1.0.0-beta.2',
+  tag: 'v1.0.0-beta.2',
+  name: '预发布2',
+  url: REPO_WEB + '/releases/tag/v1.0.0-beta.2',
+})
+assert.strictEqual(U.pickLatestRelease([
+  { tag_name: 'v1.0.0-beta.1', name: 'a', prerelease: false },
+  { tag_name: 'v1.0.0', name: 'b', prerelease: true },
+], '0.1.0'), null, '只有预发布 / 被标记 prerelease 时没有可用 release')
+assert.strictEqual(U.pickLatestRelease(null, '0.1.0'), null)
+assert.strictEqual(U.pickLatestRelease([], '0.1.0'), null)
+
+const tags = [
+  { name: 'latest', message: '', commit: { sha: 'a', date: '2026-01-01' } },
+  { name: 'v0.9.0', message: '0.9', commit: { sha: 'b', date: '2026-01-02' } },
+  { name: 'v0.10.0', message: '0.10', commit: { sha: 'c', date: '2026-01-03' } },
+  { name: 'v1.0.0-beta.1', message: 'beta', commit: { sha: 'd', date: '2026-01-04' } },
+  { name: 'v1.2', message: 'bad', commit: { sha: 'e', date: '2026-01-05' } },
+]
+assert.deepStrictEqual(U.pickLatestTag(tags, '0.1.0'), {
+  version: '0.10.0',
+  tag: 'v0.10.0',
+  name: '',
+  url: REPO_WEB + '/tree/v0.10.0',
+}, 'tags 回退：同样的过滤，取最高，name 为空串')
+assert.deepStrictEqual(U.pickLatestTag(tags, '0.10.0-beta.1'), {
+  version: '1.0.0-beta.1',
+  tag: 'v1.0.0-beta.1',
+  name: '',
+  url: REPO_WEB + '/tree/v1.0.0-beta.1',
+}, '当前是预发布版时，预发布 tag 参与比较')
+assert.strictEqual(U.pickLatestTag([{ name: 'v1.0.0-beta.1', message: '', commit: {} }], '0.1.0'), null)
+assert.strictEqual(U.pickLatestTag(null, '0.1.0'), null)
+
+// 11c. checkForUpdate：mock fetchImpl
+function mockFetch(handler) {
+  const calls = []
+  const f = (url, init) => {
+    calls.push({ url, init })
+    const r = handler(url, init, calls.length)
+    return typeof r === 'function' ? r(url, init) : Promise.resolve(r)
+  }
+  f.calls = calls
+  return f
+}
+const jsonRes = (data) => ({ ok: true, status: 200, json: () => Promise.resolve(data) })
+
+// releases 有新版
+const fNew = mockFetch((url) => {
+  if (url === RELEASES_URL) {
+    return jsonRes([
+      { tag_name: 'v0.1.5', name: '旧', prerelease: false },
+      { tag_name: 'v0.2.0', name: '0.2.0 更新', prerelease: false },
+      { tag_name: 'v0.3.0-beta.1', name: '预发布', prerelease: true },
+    ])
+  }
+  throw new Error('不该请求 ' + url)
+})
+const resNew = await U.checkForUpdate({ current: '0.1.0', fetchImpl: fNew, now: () => 1700000000000 })
+assert.deepStrictEqual(resNew, {
+  status: 'update-available',
+  current: '0.1.0',
+  latestVersion: '0.2.0',
+  latestTag: 'v0.2.0',
+  releaseName: '0.2.0 更新',
+  url: REPO_WEB + '/releases/tag/v0.2.0',
+  checkedAt: 1700000000000,
+})
+assert.strictEqual(fNew.calls.length, 1, 'releases 有结果时不该再请求 tags')
+assert.strictEqual(fNew.calls[0].url, RELEASES_URL)
+assert.deepStrictEqual(fNew.calls[0].init.headers, { accept: 'application/json' }, '请求要带 accept: application/json')
+
+// 本地已是最新
+const fSame = mockFetch((url) =>
+  url === RELEASES_URL ? jsonRes([{ tag_name: 'v0.2.0', name: '当前版', prerelease: false }]) : jsonRes([])
+)
+const resSame = await U.checkForUpdate({ current: '0.2.0', fetchImpl: fSame, now: () => 10 })
+assert.strictEqual(resSame.status, 'up-to-date')
+assert.strictEqual(resSame.latestVersion, '0.2.0')
+assert.strictEqual(resSame.checkedAt, 10)
+
+// 本地版本更高 → 也是 up-to-date
+const fOlder = mockFetch((url) =>
+  url === RELEASES_URL ? jsonRes([{ tag_name: 'v0.1.0', name: '旧版', prerelease: false }]) : jsonRes([])
+)
+assert.strictEqual((await U.checkForUpdate({ current: '0.2.0', fetchImpl: fOlder, now: 11 })).status, 'up-to-date')
+
+// releases 不可用（空 / 只有预发布）→ 回退 tags
+const fTags = mockFetch((url) => {
+  if (url === RELEASES_URL) return jsonRes([{ tag_name: 'v9.9.9-beta.1', name: '预发布', prerelease: true }])
+  if (url === TAGS_URL) return jsonRes([{ name: 'v0.2.0', message: '', commit: { sha: 'x', date: '2026-01-01' } }])
+  throw new Error('意外 URL ' + url)
+})
+const resTags = await U.checkForUpdate({ current: '0.1.0', fetchImpl: fTags, now: () => 42 })
+assert.deepStrictEqual(resTags, {
+  status: 'update-available',
+  current: '0.1.0',
+  latestVersion: '0.2.0',
+  latestTag: 'v0.2.0',
+  releaseName: '',
+  url: REPO_WEB + '/tree/v0.2.0',
+  checkedAt: 42,
+}, 'releases 没有可用项时应回退 tags')
+assert.deepStrictEqual(fTags.calls.map((c) => c.url), [RELEASES_URL, TAGS_URL], '先 releases 后 tags')
+assert.deepStrictEqual(fTags.calls[1].init.headers, { accept: 'application/json' })
+
+// 都没有可用版本 → no-release
+const fNone = mockFetch((url) => jsonRes(url === RELEASES_URL ? [] : []))
+const resNone = await U.checkForUpdate({ current: '0.1.0', fetchImpl: fNone, now: 99 })
+assert.strictEqual(resNone.status, 'no-release')
+assert.strictEqual(resNone.current, '0.1.0')
+assert.strictEqual(resNone.checkedAt, 99)
+assert.strictEqual(fNone.calls.length, 2)
+
+// 失败：reject / 同步抛错 / 非 2xx / 坏 JSON / fetch 缺失 → 一律 error 结果，不抛异常
+const errReject = await U.checkForUpdate({ current: '0.1.0', fetchImpl: () => Promise.reject(new Error('offline')), now: 5 })
+assert.strictEqual(errReject.status, 'error')
+assert.strictEqual(errReject.current, '0.1.0')
+assert.strictEqual(errReject.checkedAt, 5)
+assert.strictEqual(typeof errReject.error, 'string')
+assert.ok(errReject.error.length > 0 && errReject.error.includes('offline'), '错误原因应简短可读：' + errReject.error)
+const errThrow = await U.checkForUpdate({ current: '0.1.0', fetchImpl: () => { throw new Error('boom') }, now: 5 })
+assert.strictEqual(errThrow.status, 'error')
+const errHttp = await U.checkForUpdate({
+  current: '0.1.0',
+  fetchImpl: () => Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve([]) }),
+  now: 5,
+})
+assert.strictEqual(errHttp.status, 'error')
+assert.ok(errHttp.error.includes('500'), 'HTTP 错误应带状态码：' + errHttp.error)
+const errHttpStatusOnly = await U.checkForUpdate({
+  current: '0.1.0',
+  fetchImpl: () => Promise.resolve({ status: 404, json: () => Promise.resolve([]) }),
+  now: 5,
+})
+assert.strictEqual(errHttpStatusOnly.status, 'error', '没有 ok 字段但 status 非 2xx 也算失败')
+const errBadJson = await U.checkForUpdate({
+  current: '0.1.0',
+  fetchImpl: () => Promise.resolve({ ok: true, status: 200, json: () => Promise.reject(new SyntaxError('bad json')) }),
+  now: 5,
+})
+assert.strictEqual(errBadJson.status, 'error')
+const errNonArray = await U.checkForUpdate({
+  current: '0.1.0',
+  fetchImpl: () => Promise.resolve(jsonRes({ message: 'not an array' })),
+  now: 5,
+})
+assert.strictEqual(errNonArray.status, 'error', '返回不是数组也算坏响应')
+// tags 请求失败同样 error
+const fTagsFail = mockFetch((url) =>
+  url === RELEASES_URL ? jsonRes([]) : Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve([]) })
+)
+assert.strictEqual((await U.checkForUpdate({ current: '0.1.0', fetchImpl: fTagsFail, now: 5 })).status, 'error')
+
+// 11d. updateStore / 缓存：先清干净，并确认没有 window.fetch 时 apply 触发的 auto 不会发请求
+clearUpdateCache()
+const savedFetch = dom.window.fetch
+delete dom.window.fetch
+assert.strictEqual(dom.window.fetch, undefined, 'jsdom 默认没有 window.fetch')
+
+try {
+  const idleSnap = T.updateStore.getSnapshot()
+  assert.deepStrictEqual(idleSnap, { phase: 'idle', result: null }, '无缓存且没有 fetch 时保持 idle')
+  const noFetchRes = await T.updateStore.auto()
+  assert.strictEqual(noFetchRes, null)
+  assert.strictEqual(T.updateStore.getSnapshot(), idleSnap, '无变化时保持同一快照引用')
+  const noFetchRes2 = await T.updateStore.auto({ fetchImpl: null })
+  assert.strictEqual(T.updateStore.getSnapshot(), idleSnap, 'opts.fetchImpl 为空且无 window.fetch 时仍保持 idle')
+
+  // 订阅通知
+  const seen = []
+  const unsub = T.updateStore.subscribe(() => seen.push(T.updateStore.getSnapshot()))
+
+  // 强制刷新：先进 checking 再 done，成功结果写缓存
+  const T0 = 1800000000000
+  const fFlow = mockFetch((url) =>
+    url === RELEASES_URL ? jsonRes([{ tag_name: 'v0.2.0', name: '更新', prerelease: false }]) : jsonRes([])
+  )
+  seen.length = 0
+  const pFlow = T.updateStore.refresh({ fetchImpl: fFlow, now: T0 })
+  const checkingSnap = T.updateStore.getSnapshot()
+  assert.strictEqual(checkingSnap.phase, 'checking', 'refresh 应同步先进入 checking')
+  assert.strictEqual(checkingSnap.result, null)
+  const flowResult = await pFlow
+  assert.strictEqual(flowResult.status, 'update-available')
+  const doneSnap = T.updateStore.getSnapshot()
+  assert.strictEqual(doneSnap.phase, 'done')
+  assert.strictEqual(doneSnap.result, flowResult)
+  assert.deepStrictEqual(seen.map((s) => s.phase), ['checking', 'done'], '订阅者应依次收到 checking → done')
+  assert.strictEqual(seen[0], checkingSnap, 'checking 快照引用不变')
+  assert.strictEqual(seen[1], doneSnap)
+  const cachedRaw = dom.window.localStorage.getItem(CACHE_KEY)
+  assert.ok(cachedRaw, '成功结果要写入缓存')
+  const cached1 = JSON.parse(cachedRaw)
+  assert.strictEqual(cached1.status, 'update-available')
+  assert.strictEqual(cached1.latestVersion, '0.2.0')
+  assert.strictEqual(cached1.checkedAt, T0)
+
+  // TTL 内 auto：直接用缓存，不发请求
+  const fShouldNotCall = mockFetch(() => { throw new Error('TTL 内不该发请求') })
+  const autoCached = await T.updateStore.auto({ fetchImpl: fShouldNotCall, now: T0 + CACHE_TTL })
+  assert.strictEqual(fShouldNotCall.calls.length, 0, '缓存未过期时 auto 不该发请求')
+  assert.strictEqual(autoCached.latestVersion, '0.2.0')
+  assert.strictEqual(T.updateStore.getSnapshot().phase, 'done')
+  assert.strictEqual(T.updateStore.getSnapshot().result.checkedAt, T0)
+
+  // 过期后 auto：重新请求并覆盖缓存
+  const fExpired = mockFetch((url) =>
+    url === RELEASES_URL ? jsonRes([{ tag_name: 'v0.3.0', name: '更新3', prerelease: false }]) : jsonRes([])
+  )
+  await T.updateStore.auto({ fetchImpl: fExpired, now: T0 + CACHE_TTL + 1 })
+  assert.strictEqual(fExpired.calls.length, 1, '缓存过期后应重新检查')
+  assert.strictEqual(T.updateStore.getSnapshot().result.latestVersion, '0.3.0')
+  assert.strictEqual(JSON.parse(dom.window.localStorage.getItem(CACHE_KEY)).latestVersion, '0.3.0')
+
+  // refresh 忽略缓存（即便缓存还在 TTL 内也强制请求）
+  const T1 = T0 + CACHE_TTL + 2
+  const fForce = mockFetch((url) =>
+    url === RELEASES_URL ? jsonRes([{ tag_name: 'v0.4.0', name: '更新4', prerelease: false }]) : jsonRes([])
+  )
+  await T.updateStore.refresh({ fetchImpl: fForce, now: T1 })
+  assert.strictEqual(fForce.calls.length, 1, 'refresh 必须忽略缓存')
+  assert.strictEqual(T.updateStore.getSnapshot().result.latestVersion, '0.4.0')
+  assert.strictEqual(JSON.parse(dom.window.localStorage.getItem(CACHE_KEY)).checkedAt, T1)
+
+  // 错误不写缓存：refresh 失败后缓存里仍是上一次成功结果
+  const fFail = mockFetch(() => Promise.reject(new Error('offline')))
+  await T.updateStore.refresh({ fetchImpl: fFail, now: T1 + 1 })
+  const errSnap = T.updateStore.getSnapshot()
+  assert.strictEqual(errSnap.phase, 'done')
+  assert.strictEqual(errSnap.result.status, 'error')
+  assert.strictEqual(JSON.parse(dom.window.localStorage.getItem(CACHE_KEY)).status, 'update-available', '失败结果不能覆盖缓存')
+  // 缓存为空时失败也不写入
+  clearUpdateCache()
+  const fFail2 = mockFetch(() => Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve([]) }))
+  await T.updateStore.refresh({ fetchImpl: fFail2, now: T1 + 2 })
+  assert.strictEqual(T.updateStore.getSnapshot().result.status, 'error')
+  assert.strictEqual(dom.window.localStorage.getItem(CACHE_KEY), null, '错误结果绝不缓存')
+
+  // 损坏 / 过期 / error 形状的缓存都要容忍（当作没有缓存，重新请求）
+  for (const bad of [
+    '{not-json',
+    'null',
+    '"string"',
+    '{}',
+    JSON.stringify({ status: 'error', current: '0.1.0', error: 'x', checkedAt: T1 }),
+    JSON.stringify({ status: 'update-available', current: '0.1.0', latestVersion: '9.9.9', latestTag: 'v9.9.9', releaseName: '', url: '', checkedAt: 0 }),
+  ]) {
+    dom.window.localStorage.setItem(CACHE_KEY, bad)
+    const fBad = mockFetch((url) =>
+      url === RELEASES_URL ? jsonRes([{ tag_name: 'v0.5.0', name: '更新5', prerelease: false }]) : jsonRes([])
+    )
+    await T.updateStore.auto({ fetchImpl: fBad, now: T1 + 3 })
+    assert.strictEqual(fBad.calls.length, 1, '坏/过期缓存应被忽略并重查：' + bad)
+    assert.strictEqual(T.updateStore.getSnapshot().result.latestVersion, '0.5.0')
+  }
+
+  // 并发 / 乱序：只取最新一次触发的结果
+  clearUpdateCache()
+  function deferred() {
+    let resolve, reject
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+    return { promise, resolve, reject }
+  }
+  const pend = []
+  const fRace = mockFetch(() => {
+    const d = deferred()
+    pend.push(d)
+    return d.promise
+  })
+  const pOld = T.updateStore.refresh({ fetchImpl: fRace, now: T1 + 10 })
+  const pNew = T.updateStore.refresh({ fetchImpl: fRace, now: T1 + 11 })
+  assert.strictEqual(pend.length, 2, '两次触发各发一次请求')
+  assert.strictEqual(T.updateStore.getSnapshot().phase, 'checking')
+  // 新的先回
+  pend[1].resolve(jsonRes([{ tag_name: 'v0.7.0', name: '新', prerelease: false }]))
+  await pNew
+  assert.strictEqual(T.updateStore.getSnapshot().phase, 'done')
+  assert.strictEqual(T.updateStore.getSnapshot().result.latestVersion, '0.7.0')
+  assert.strictEqual(JSON.parse(dom.window.localStorage.getItem(CACHE_KEY)).latestVersion, '0.7.0')
+  // 旧的后回 → 不得覆盖
+  pend[0].resolve(jsonRes([{ tag_name: 'v0.6.0', name: '旧', prerelease: false }]))
+  await pOld
+  assert.strictEqual(T.updateStore.getSnapshot().phase, 'done')
+  assert.strictEqual(T.updateStore.getSnapshot().result.latestVersion, '0.7.0', '旧响应不得覆盖新状态')
+  assert.strictEqual(JSON.parse(dom.window.localStorage.getItem(CACHE_KEY)).latestVersion, '0.7.0', '缓存也只写最新一次的结果')
+
+  // 旧先回：也不发布，状态保持 checking，直到最新一次回来
+  const pOld2 = T.updateStore.refresh({ fetchImpl: fRace, now: T1 + 20 })
+  const pNew2 = T.updateStore.refresh({ fetchImpl: fRace, now: T1 + 21 })
+  assert.strictEqual(pend.length, 4)
+  pend[2].resolve(jsonRes([{ tag_name: 'v0.8.0', name: '旧2', prerelease: false }]))
+  await pOld2
+  assert.strictEqual(T.updateStore.getSnapshot().phase, 'checking', '旧响应先回时不应发布 done')
+  assert.strictEqual(T.updateStore.getSnapshot().result, null)
+  pend[3].resolve(jsonRes([{ tag_name: 'v0.9.0', name: '新2', prerelease: false }]))
+  await pNew2
+  assert.strictEqual(T.updateStore.getSnapshot().phase, 'done')
+  assert.strictEqual(T.updateStore.getSnapshot().result.latestVersion, '0.9.0')
+  assert.strictEqual(JSON.parse(dom.window.localStorage.getItem(CACHE_KEY)).latestVersion, '0.9.0')
+
+  // 缓存命中会作废在途的旧请求
+  const pend5 = T.updateStore.refresh({ fetchImpl: fRace, now: T1 + 30 })
+  assert.strictEqual(pend.length, 5)
+  const cachedSnap = await T.updateStore.auto({ fetchImpl: fRace, now: T1 + 31 })
+  assert.strictEqual(cachedSnap.latestVersion, '0.9.0')
+  assert.strictEqual(T.updateStore.getSnapshot().phase, 'done')
+  assert.strictEqual(T.updateStore.getSnapshot().result.latestVersion, '0.9.0')
+  pend[4].resolve(jsonRes([{ tag_name: 'v9.9.9', name: '旧的在途', prerelease: false }]))
+  await pend5
+  assert.strictEqual(T.updateStore.getSnapshot().result.latestVersion, '0.9.0', '在途旧响应不得覆盖缓存命中的状态')
+
+  unsub()
+} finally {
+  if (savedFetch !== undefined) dom.window.fetch = savedFetch
+  clearUpdateCache()
+}
+
+// ---- 12. 设置页 SettingsSection：版本常显 + 各状态文案/链接 + 手动「检查更新」按钮 ------------
+//
+// updateStore 是模块单例：进这组前先拍回 idle 并清缓存，走完（finally）再拍回去；
+// window.fetch 用完立刻恢复，绝不让这组测试发真实网络，也不污染其它断言。
+
+const SettingsSection = registered['settings.section'][0].Comp
+const setRootEl = document.createElement('div')
+document.body.appendChild(setRootEl)
+const setRoot = createRoot(setRootEl)
+const setStatus = () => setRootEl.querySelector('.qa-set-status')
+const setBtn = () => setRootEl.querySelector('.qa-set-btn')
+const setLink = () => setRootEl.querySelector('.qa-set-link')
+const stateOf = () => (setStatus() ? setStatus().getAttribute('data-qa-status') : null)
+
+T.updateStoreReset()
+clearUpdateCache()
+await act(async () => {
+  setRoot.render(h('div', null, h(SettingsSection, {})))
+})
+
+// 版本号一眼可见（这一页的核心信息）
+const verEl = setRootEl.querySelector('.qa-set-ver')
+assert.ok(verEl, '设置页要有版本号元素')
+assert.ok(verEl.textContent.includes(T.PLUGIN_VERSION), '显示当前插件版本：' + verEl.textContent)
+// idle：中性初始态，按钮可用、不忙
+assert.strictEqual(stateOf(), 'idle')
+assert.ok(setStatus().textContent.includes('尚未检查更新'), 'idle 文案：' + setStatus().textContent)
+assert.strictEqual(setStatus().getAttribute('aria-live'), 'polite', '状态区要 aria-live=polite')
+assert.strictEqual(setBtn().getAttribute('type'), 'button')
+assert.strictEqual(setBtn().disabled, false, 'idle 时按钮可点')
+assert.strictEqual(setBtn().getAttribute('aria-busy'), null, '非检查中不应有 aria-busy')
+assert.strictEqual(setLink(), null, 'idle 没有链接')
+
+// 点「检查更新」→ 真实 refresh。fetch 全部用「挂起、由测试放行」的替身：
+// 点击后的 checking 态才观测得到，放行也都在 act 里做，链条里的 store 更新才都被 React 记账。
+const fetchCalls = []
+function holdFetch() {
+  const pending = []
+  const stub = (url) => {
+    fetchCalls.push(String(url))
+    return new Promise((res) => { pending.push(res) })
+  }
+  stub.go = (response) => {
+    const list = pending.splice(0)
+    for (const r of list) r(response)
+  }
+  return stub
+}
+const sendJson = (arr) => ({ ok: true, status: 200, json: () => Promise.resolve(arr) })
+const settle = () => new Promise((r) => setTimeout(r, 0))
+
+try {
+  // update-available：releases 里有 v0.2.0
+  const fNew = holdFetch()
+  dom.window.fetch = fNew
+  await act(async () => {
+    click(setBtn())
+  })
+  assert.strictEqual(stateOf(), 'checking', '点击后应进入 checking')
+  assert.ok(setStatus().textContent.includes('正在检查更新'), 'checking 文案：' + setStatus().textContent)
+  assert.strictEqual(setBtn().disabled, true, 'checking 期间按钮禁用')
+  assert.strictEqual(setBtn().getAttribute('aria-busy'), 'true', 'checking 期间按钮应 aria-busy')
+
+  await act(async () => {
+    fNew.go(sendJson([{ tag_name: 'v0.2.0', name: '0.2.0', prerelease: false }]))
+    await settle()
+  })
+  assert.strictEqual(stateOf(), 'update-available')
+  assert.ok(setStatus().textContent.includes('发现新版本'), 'update-available 文案：' + setStatus().textContent)
+  assert.ok(setStatus().textContent.includes('0.2.0'), '要显示新版本号：' + setStatus().textContent)
+  const link = setLink()
+  assert.ok(link, 'update-available 要带可点的链接')
+  assert.strictEqual(link.getAttribute('href'), REPO_WEB + '/releases/tag/v0.2.0')
+  assert.strictEqual(link.getAttribute('target'), '_blank')
+  assert.strictEqual(link.getAttribute('rel'), 'noopener noreferrer')
+  assert.strictEqual(setBtn().disabled, false, '检查完按钮恢复可用')
+  assert.strictEqual(setBtn().getAttribute('aria-busy'), null, '检查完不再 aria-busy')
+  assert.deepStrictEqual(fetchCalls, [RELEASES_URL], '点一次按钮只发一次请求，走 releases 接口')
+  assert.ok(dom.window.localStorage.getItem(CACHE_KEY), '手动检查成功的结果写缓存')
+
+  // up-to-date：远端只有当前版本（releases 有结果，不会再请求 tags）
+  const fSame = holdFetch()
+  dom.window.fetch = fSame
+  await act(async () => {
+    click(setBtn())
+  })
+  await act(async () => {
+    fSame.go(sendJson([{ tag_name: 'v0.1.0', name: 'x', prerelease: false }]))
+    await settle()
+  })
+  assert.strictEqual(stateOf(), 'up-to-date')
+  assert.ok(setStatus().textContent.includes('已是最新版本'), 'up-to-date 文案：' + setStatus().textContent)
+  assert.ok(setStatus().textContent.includes('0.1.0'), 'up-to-date 顺带显示当前版号：' + setStatus().textContent)
+  assert.strictEqual(setLink(), null, 'up-to-date 没有链接')
+  assert.strictEqual(setBtn().disabled, false)
+
+  // no-release：releases 空 → 回退 tags 也空
+  const fNone = holdFetch()
+  dom.window.fetch = fNone
+  await act(async () => {
+    click(setBtn())
+  })
+  await act(async () => {
+    fNone.go(sendJson([])) // releases 为空
+    await settle()
+  })
+  assert.strictEqual(stateOf(), 'checking', 'releases 空时还在等 tags')
+  await act(async () => {
+    fNone.go(sendJson([])) // tags 也为空
+    await settle()
+  })
+  assert.strictEqual(stateOf(), 'no-release')
+  assert.ok(setStatus().textContent.includes('暂无发布版本'), 'no-release 文案：' + setStatus().textContent)
+  assert.strictEqual(setLink(), null, 'no-release 没有链接')
+
+  // error：显示简短原因，按钮仍可点（重试就是再点一次）
+  let failNow = null
+  dom.window.fetch = () => new Promise((res, rej) => { failNow = rej })
+  await act(async () => {
+    click(setBtn())
+  })
+  await act(async () => {
+    failNow(new Error('offline-ish'))
+    await settle()
+  })
+  assert.strictEqual(stateOf(), 'error')
+  assert.ok(setStatus().textContent.includes('检查更新失败'), 'error 文案：' + setStatus().textContent)
+  assert.ok(setStatus().textContent.includes('offline-ish'), 'error 要显示简短原因：' + setStatus().textContent)
+  assert.strictEqual(setBtn().disabled, false, '失败后按钮仍可点（重试）')
+} finally {
+  await act(async () => {
+    setRoot.unmount()
+  })
+  delete dom.window.fetch
+  clearUpdateCache()
+  T.updateStoreReset()
+  setRootEl.remove()
+}
+
 console.log(
-  '✅ quote-ask client 冒烟测试全部通过（15 组：Markdown 格式 / store 隔离 / 单槽位注册 / 折叠条 / 展开删改 / 原地改追问 / 发送注入 / 回车捕获 / 按钮捕获 / busy 不丢 / 一行浮层+选区高亮+滚动不误关 / 0.2.x 过程与滚动区外不触发 / 会话切换隔离 / 0.2.x 标准 provide 通道 / 0.1.x props.input 兜底 / 卸载）'
+  '✅ quote-ask client 冒烟测试全部通过（18 组：Markdown 格式 / store 隔离 / 槽位注册（dock+设置页）/ 折叠条 / 展开删改 / 原地改追问 / 发送注入 / 回车捕获 / 按钮捕获 / busy 不丢 / 一行浮层+选区高亮+滚动不误关 / 0.2.x 过程与滚动区外不触发 / 会话切换隔离 / 0.2.x 标准 provide 通道 / 0.1.x props.input 兜底 / 卸载 / 检查更新核心逻辑 / 设置页：版本+更新检查 UI）'
 )
