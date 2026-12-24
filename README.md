@@ -78,22 +78,33 @@ Web 端和桌面客户端都能加载：客户端用独立的 `desktop` profile�
 
 ## 设置页与更新检查
 
-设置面板里有一节「引用追问」，一眼能看到当前插件版本，并可以检查更新：
+入口有两处（同一个「自动检查更新」开关复用同一组件）：
+
+- **设置 →「引用追问」**：版本徽标、自动检查开关、更新状态与「检查更新」按钮。
+- **插件 → dsh-quote-ask 详情页**（`plugins.detail.section`）：一个「选项」小节，放同一个
+  「自动检查更新」开关；版本号和「检查更新」仍在设置页。
+
+行为：
 
 - **版本号**：`src/client.js` 里的 `PLUGIN_VERSION` 必须与 `package.json` 的 `version` 一致，
   `node tools/check.mjs` 会直接断言；不一致就失败。宿主半保持空实现，版本不走接口。
-- **自动检查**：插件加载时静默检查一次；成功结果按 **24 小时**缓存在 `localStorage`
-  （key `dsh-quote-ask:update-check:v1`），过期才重查；失败不缓存。缓存命中时打开设置页
-  不会发请求。设置页的「检查更新」按钮手动强制刷新。**只提示、不自动安装**。
-- **数据源**：浏览器直连 Gitee API（`Access-Control-Allow-Origin: *`）：
-  先查 `releases`（取 semver 最高的正式 release，带发布页链接）；没有可用 release 时
-  回退到 `tags` 取 semver 最高的 tag；都没有 → 显示「暂无发布版本」。
-  网络失败或非 2xx → 显示「检查更新失败」+ 简短原因，可重试。
+- **自动检查更新**：设置页里的开关（默认**开启**，持久化在 `localStorage` key
+  `dsh-quote-ask:auto-check:v1`，值 `on` / `off`）。
+  - 开启：按**本地日历日**「每天首次打开时检查一次」——当天已成功查过就用缓存不发请求；
+    跨天后的首次打开才自动查。
+  - 关闭：启动时不再自动查，只能用「检查更新」按钮手动查；已缓存的结果仍会显示。
+- **缓存**：成功结果存 `localStorage`（key `dsh-quote-ask:update-check:v1`）；失败不缓存；
+  缓存不再按 24 小时过期。
+- **手动检查**：「检查更新」按钮始终强制请求，忽略开关与缓存。**只提示、不自动安装**。
+- **数据源**：浏览器直连 Gitee API（`Access-Control-Allow-Origin: *`），并行请求
+  `releases` 与 `tags`，取 semver 最高的候选：同版本优先 release（链接到发布页，带 release
+  名称）；只有 tag 时链接到 tag 页（`/tree/<tag>`）；两边都没有 → 「暂无发布版本」。
+  单边请求失败而另一边有候选 → 仍用可用的一边；两边都失败/无法确认 → 「检查更新失败」+ 原因。
 - **tag 约定**：`v` + SemVer，例如 `v0.2.0`（不带 `v` 的写法也识别；`latest`、`test` 这类
   非 semver tag 忽略）。本地是正式版时忽略带 `-beta` 等后缀的预发布 tag；本地本身是预发布版时
   才参与比较。发版流程：改 `package.json` 的 `version` → `git tag vX.Y.Z && git push origin vX.Y.Z`
-  （需要的话再在 Gitee 建同名 release）。
-- 设置页状态六种：`尚未检查更新` / `正在检查更新…` / `发现新版本 vX.Y.Z`（带发布页链接）/
+  （需要的话再在 Gitee 建同名 release）。只推一个更高的 tag、不建 release 也能被发现。
+- 设置页状态六种：`尚未检查更新` / `正在检查更新…` / `发现新版本 vX.Y.Z`（带详情链接）/
   `已是最新版本` / `暂无发布版本` / `检查更新失败`。
 
 ## 安装

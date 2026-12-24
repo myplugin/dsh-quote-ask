@@ -204,10 +204,10 @@ window.__ModuleLoader__.load({
       };
     })();
 
-    // ---- 检查更新：SemVer / Gitee API / 缓存 / store ------------------------------
+    // ---- 检查更新：SemVer / Gitee API / 缓存 / 偏好 / store ------------------------
     //
-    // 本段只做无界面核心逻辑（阶段 1）：版本解析与比较、GitHub 式 API 数据挑选、
-    // 24 小时 localStorage 缓存、以及给阶段 2 设置页用的 updateStore。
+    // 无界面核心逻辑：版本解析与比较、Gitee releases + tags 双源挑选、localStorage 缓存、
+    // 自动检查偏好（autoCheckPrefs）与状态 store（updateStore）。
     // 所有网络与存储访问都包在 try/catch 或 Promise 拒绝里，绝不抛出到调用方。
 
     var UPDATE_REPO = "xplugins/dsh-quote-ask";
@@ -215,7 +215,7 @@ window.__ModuleLoader__.load({
     var UPDATE_RELEASES_URL = "https://gitee.com/api/v5/repos/" + UPDATE_REPO + "/releases?per_page=100";
     var UPDATE_TAGS_URL = "https://gitee.com/api/v5/repos/" + UPDATE_REPO + "/tags?per_page=100";
     var UPDATE_CACHE_KEY = "dsh-quote-ask:update-check:v1";
-    var UPDATE_CACHE_TTL = 24 * 60 * 60 * 1000;
+    var UPDATE_AUTO_KEY = "dsh-quote-ask:auto-check:v1";
     var UPDATE_TIMEOUT = 10000;
 
     // tag 形如 v0.2.0 / 0.2.0 / v1.0.0-beta.1（忽略 +build）；非法返回 null。
@@ -325,7 +325,7 @@ window.__ModuleLoader__.load({
       return best;
     }
 
-    // releases 没有可用项时回退到 tags 数组；过滤规则与 releases 一致。
+    // 从 Gitee tags 数组里挑出 semver 最高的可用项；过滤规则与 releases 一致。
     function pickLatestTag(tags, currentVersion) {
       if (!Array.isArray(tags)) return null;
       var cur = currentParsed(currentVersion);
@@ -483,7 +483,10 @@ window.__ModuleLoader__.load({
       });
     }
 
-    // 查一次更新：先 releases，无可用的再 tags；绝不 reject。
+    // 查一次更新：releases 与 tags 并行请求，各取最高候选，版本更高的胜出；
+    // 版本相等时优先 release 候选（带 releaseName 与 /releases/tag/ url）。
+    // 单个源失败时若另一源有候选则降级采用；两源都失败、或失败且另一源无候选 → error。
+    // 绝不 reject。
     // 成功：{ status: "update-available" | "up-to-date" | "no-release", current,
     //         latestVersion, latestTag, releaseName, url, checkedAt }
     // 失败：{ status: "error", current, error, checkedAt }
@@ -499,43 +502,56 @@ window.__ModuleLoader__.load({
       if (!cur) return Promise.resolve(fail("invalid current"));
       var fetchImpl = typeof opts.fetchImpl === "function" ? opts.fetchImpl : browserFetch();
       if (!fetchImpl) return Promise.resolve(fail("unavailable"));
-      return fetchJson(fetchImpl, UPDATE_RELEASES_URL)
-        .then(function (releases) {
-          var rel = pickLatestRelease(releases, current);
-          if (rel) return rel;
-          return fetchJson(fetchImpl, UPDATE_TAGS_URL).then(function (tags) {
-            return pickLatestTag(tags, current);
-          });
-        })
-        .then(
-          function (picked) {
-            if (!picked) {
-              return {
-                status: "no-release",
-                current: current,
-                latestVersion: null,
-                latestTag: null,
-                releaseName: null,
-                url: null,
-                checkedAt: nowFn(),
-              };
-            }
-            var latest = parseVersion(picked.version);
-            var newer = latest ? compareVersions(latest, cur) > 0 : false;
-            return {
-              status: newer ? "update-available" : "up-to-date",
-              current: current,
-              latestVersion: picked.version,
-              latestTag: picked.tag,
-              releaseName: picked.name,
-              url: picked.url,
-              checkedAt: nowFn(),
-            };
-          },
-          function (err) {
-            return fail(shortError(err));
-          }
-        );
+      function fromReleases(releases) {
+        return { ok: true, picked: pickLatestRelease(releases, current) };
+      }
+      function fromTags(tags) {
+        return { ok: true, picked: pickLatestTag(tags, current) };
+      }
+      function failed(err) {
+        return { ok: false, picked: null, error: err == null ? new Error("network") : err };
+      }
+      return Promise.all([
+        fetchJson(fetchImpl, UPDATE_RELEASES_URL).then(fromReleases, failed),
+        fetchJson(fetchImpl, UPDATE_TAGS_URL).then(fromTags, failed),
+      ]).then(function (sources) {
+        var rel = sources[0];
+        var tag = sources[1];
+        var relPick = rel.ok ? rel.picked : null;
+        var tagPick = tag.ok ? tag.picked : null;
+        var picked = null;
+        if (relPick && tagPick) {
+          // 版本相等时优先 release 候选（d >= 0 取 relPick）
+          picked = compareVersions(relPick.version, tagPick.version) < 0 ? tagPick : relPick;
+        } else {
+          picked = relPick || tagPick;
+        }
+        if (!picked) {
+          if (!rel.ok && !tag.ok) return fail(shortError(rel.error || tag.error));
+          if (!rel.ok) return fail(shortError(rel.error));
+          if (!tag.ok) return fail(shortError(tag.error));
+          return {
+            status: "no-release",
+            current: current,
+            latestVersion: null,
+            latestTag: null,
+            releaseName: null,
+            url: null,
+            checkedAt: nowFn(),
+          };
+        }
+        var latest = parseVersion(picked.version);
+        var newer = latest ? compareVersions(latest, cur) > 0 : false;
+        return {
+          status: newer ? "update-available" : "up-to-date",
+          current: current,
+          latestVersion: picked.version,
+          latestTag: picked.tag,
+          releaseName: picked.name,
+          url: picked.url,
+          checkedAt: nowFn(),
+        };
+      });
     }
 
     function getLocalStorage() {
@@ -553,8 +569,19 @@ window.__ModuleLoader__.load({
       return status === "update-available" || status === "up-to-date" || status === "no-release";
     }
 
-    // 读缓存：TTL 按 result.checkedAt 算；损坏 / 过期 / error 结果一律当没有。
-    function readUpdateCache(now) {
+    // 两个时间戳是否落在同一个本地日历日（按本地时区的年月日比较，不看时分秒）。
+    function sameLocalDay(aMs, bMs) {
+      if (typeof aMs !== "number" || typeof bMs !== "number" || !isFinite(aMs) || !isFinite(bMs)) {
+        return false;
+      }
+      var a = new Date(aMs);
+      var b = new Date(bMs);
+      return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+    }
+
+    // 读缓存：形状合法且是成功状态结果即可（不再按 24 小时 TTL 过期；
+    // 是否「当天已查过」由 auto 用 sameLocalDay 判断）。损坏 / error 结果一律当没有。
+    function readUpdateCache() {
       try {
         var ls = getLocalStorage();
         if (!ls) return null;
@@ -565,8 +592,6 @@ window.__ModuleLoader__.load({
         if (!isSuccessStatus(data.status)) return null;
         if (typeof data.checkedAt !== "number" || !isFinite(data.checkedAt)) return null;
         if (typeof data.current !== "string") return null;
-        var t = typeof now === "number" && isFinite(now) ? now : Date.now();
-        if (t - data.checkedAt > UPDATE_CACHE_TTL) return null;
         return data;
       } catch (e) {
         return null;
@@ -585,6 +610,99 @@ window.__ModuleLoader__.load({
         return false;
       }
     }
+
+    // ---- 自动检查更新偏好（自动检查 = 每天首次打开时查一次）--------------------------
+    //
+    // 存储约定：dsh-quote-ask:auto-check:v1 只有明确是 "off" 才算关闭；
+    // 缺失 / 其它值 / 损坏 / 存储不可用一律默认开启。
+
+    function readAutoCheckEnabled() {
+      try {
+        var ls = getLocalStorage();
+        if (!ls) return true;
+        return ls.getItem(UPDATE_AUTO_KEY) !== "off";
+      } catch (e) {
+        return true;
+      }
+    }
+
+    // 快照：{ enabled: boolean }，无变化时保持同一对象引用，供 useSyncExternalStore 直接用。
+    var autoCheckPrefs = (function () {
+      var snapshot = null;
+      var subs = new Set();
+
+      function emit() {
+        subs.forEach(function (fn) {
+          fn();
+        });
+      }
+
+      function ensure() {
+        if (!snapshot) snapshot = { enabled: readAutoCheckEnabled() };
+        return snapshot;
+      }
+
+      function publish(enabled) {
+        var cur = ensure();
+        if (cur.enabled === enabled) return cur; // 值没变：不换引用、不通知
+        snapshot = { enabled: enabled };
+        emit();
+        return snapshot;
+      }
+
+      return {
+        subscribe: function (fn) {
+          subs.add(fn);
+          return function () {
+            subs.delete(fn);
+          };
+        },
+        getSnapshot: function () {
+          return ensure();
+        },
+        // 持久化 + 更新快照 + 通知；开启时顺带触发一次 updateStore.auto(opts)
+        // （当天已查过就用缓存，没查过才真的发请求）。关闭时不发请求。
+        // 返回 auto 的 Promise（关闭时为 null），从不 reject。
+        setEnabled: function (enabled, opts) {
+          var next = !!enabled;
+          try {
+            var ls = getLocalStorage();
+            if (ls && typeof ls.setItem === "function") {
+              ls.setItem(UPDATE_AUTO_KEY, next ? "on" : "off");
+            }
+          } catch (e) {
+            /* 存储不可用时只改内存偏好 */
+          }
+          try {
+            publish(next);
+          } catch (e) {
+            /* ignore */
+          }
+          if (!next) return Promise.resolve(null);
+          var pending = null;
+          try {
+            pending = updateStore.auto(opts);
+          } catch (e) {
+            pending = null;
+          }
+          return Promise.resolve(pending).catch(function () {
+            return null;
+          });
+        },
+        // 仅供测试：丢弃内存快照并重新从 localStorage 读取（清/留 key 由测试决定）。
+        __resetForTest: function () {
+          var before = snapshot;
+          snapshot = { enabled: readAutoCheckEnabled() };
+          if (!before || before.enabled !== snapshot.enabled) {
+            try {
+              emit();
+            } catch (e) {
+              /* ignore */
+            }
+          }
+        },
+      };
+    })();
 
     // 检查更新状态：沿用 store 的 subscribe / getSnapshot，供 useSyncExternalStore 直接用。
     // 快照：{ phase: "idle" | "checking" | "done", result: null | <checkForUpdate 结果> }
@@ -610,13 +728,14 @@ window.__ModuleLoader__.load({
         return browserFetch();
       }
 
+      // force=true 是「强制检查」（refresh / 跨天或没缓存的 auto）；force=false 是「优先用缓存」。
       function run(force, opts) {
         opts = opts || {};
         var nowFn = makeNow(opts.now);
         var current =
           typeof opts.current === "string" && opts.current ? opts.current : PLUGIN_VERSION;
         if (!force) {
-          var cached = readUpdateCache(nowFn());
+          var cached = readUpdateCache();
           if (cached) {
             seq++; // 让仍在途的旧请求作废
             setSnapshot("done", cached);
@@ -656,6 +775,55 @@ window.__ModuleLoader__.load({
           });
       }
 
+      // 自动检查（auto）：受 autoCheckPrefs 控制，按「本地日历日」每天最多查一次。
+      //   · 偏好关闭：不发请求；有合法缓存就发布 done + 缓存，否则保持现状（idle 不通知）。
+      //   · 偏好开启：缓存是当天的 → 发布 done + 缓存，不发请求；
+      //               否则强制检查（checking → done，走 run 的缓存写入与乱序保护）。
+      //   · 拿不到 fetch 实现时不发请求：有合法缓存就先发布缓存，没有就保持现状。
+      // 绝不抛异常。
+      function auto(opts) {
+        try {
+          opts = opts || {};
+          var now = makeNow(opts.now)();
+          var enabled = true;
+          try {
+            enabled = autoCheckPrefs.getSnapshot().enabled !== false;
+          } catch (e) {
+            enabled = true;
+          }
+          var cached = readUpdateCache();
+          if (!enabled) {
+            if (cached) {
+              seq++; // 让仍在途的旧请求作废
+              setSnapshot("done", cached);
+              return Promise.resolve(cached);
+            }
+            return Promise.resolve(null);
+          }
+          if (cached && sameLocalDay(cached.checkedAt, now)) {
+            seq++;
+            setSnapshot("done", cached);
+            return Promise.resolve(cached);
+          }
+          var fetchImpl = resolveFetch(opts);
+          if (!fetchImpl) {
+            if (cached) {
+              seq++;
+              setSnapshot("done", cached);
+              return Promise.resolve(cached);
+            }
+            return Promise.resolve(null);
+          }
+          return run(true, {
+            current: opts.current,
+            fetchImpl: fetchImpl,
+            now: now,
+          });
+        } catch (e) {
+          return Promise.resolve(null);
+        }
+      }
+
       return {
         subscribe: function (fn) {
           subs.add(fn);
@@ -672,13 +840,7 @@ window.__ModuleLoader__.load({
           seq++;
           setSnapshot("idle", null);
         },
-        auto: function (opts) {
-          try {
-            return run(false, opts);
-          } catch (e) {
-            return Promise.resolve(null);
-          }
-        },
+        auto: auto,
         refresh: function (opts) {
           try {
             return run(true, opts);
@@ -1489,8 +1651,9 @@ window.__ModuleLoader__.load({
 
     // ---- 设置页（dsh 设置面板的 settings.section）：版本 + 更新检查 -------------------
     //
-    // 只读渲染 updateStore 的当前快照：auto() 已在 apply 启动时跑过（有 24h 缓存就直接用），
-    // 挂载时绝不再发请求 —— 打开设置页永远不触发网络。「检查更新」按钮是唯一的手动入口。
+    // 只读渲染 updateStore 的当前快照：auto() 已在 apply 启动时跑过（当天查过就用缓存，
+    // 偏好开启时跨天才会自动查），挂载时绝不再发请求 —— 打开设置页永远不触发网络。
+    // 「检查更新」按钮是唯一的手动入口（refresh 忽略偏好与缓存）。
 
     function formatClock(ts) {
       try {
@@ -1502,6 +1665,50 @@ window.__ModuleLoader__.load({
       } catch (e) {
         return "";
       }
+    }
+
+    // 共享的「自动检查更新」行：设置页与插件详情页复用同一份交互逻辑。
+    // 只读渲染 autoCheckPrefs 快照；切换交给 setEnabled（内部已兜底不抛出，
+    // 这里再包一层 try/catch + .catch，绝不让异常冒出组件）。
+    function AutoCheckRow() {
+      var prefs = useSyncExternalStore(autoCheckPrefs.subscribe, autoCheckPrefs.getSnapshot);
+      var enabled = !!(prefs && prefs.enabled);
+
+      function onToggle() {
+        try {
+          var p = autoCheckPrefs.setEnabled(!enabled);
+          if (p && typeof p.catch === "function") p.catch(function () {});
+        } catch (e) {
+          /* setEnabled 内部已兜底，这里只是双保险 */
+        }
+      }
+
+      return h(
+        "div",
+        { className: "qa-set-pref" },
+        h(
+          "div",
+          { className: "qa-set-pref-text" },
+          h("div", { className: "qa-set-pref-label" }, t("自动检查更新", "Automatically check for updates")),
+          h(
+            "div",
+            { className: "qa-set-pref-desc" },
+            t("每天首次打开时检查一次；关闭后只能手动检查", "Checks once a day on first open; when off, check manually.")
+          )
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            role: "switch",
+            className: "qa-set-switch",
+            "aria-checked": enabled ? "true" : "false",
+            "aria-label": t("自动检查更新", "Automatically check for updates"),
+            onClick: onToggle,
+          },
+          h("span", { className: "qa-set-switch-track", "aria-hidden": "true" })
+        )
+      );
     }
 
     function SettingsSection() {
@@ -1540,7 +1747,7 @@ window.__ModuleLoader__.load({
                   rel: "noopener noreferrer",
                   title: result.releaseName || undefined,
                 },
-                t("查看发布页", "View release")
+                t("查看详情", "View details")
               )
             : null,
         ];
@@ -1618,8 +1825,43 @@ window.__ModuleLoader__.load({
                 t("检查更新", "Check for updates")
               )
             ),
+            // 自动检查偏好：放在同一张「更新」卡里，分隔线隔开。打开开关且当天没查过时，
+            // 上面的状态行会自己变成「正在检查更新…」，不需要这里额外处理。
+            h("div", { className: "qa-set-prefwrap" }, h(AutoCheckRow)),
           ]),
         ]
+      );
+    }
+
+    // ---- 插件详情页的小节（插件管理器的 plugins.detail.section）-----------------------
+    //
+    // 只挂在 dsh-quote-ask 自己的 bundle 详情页上（其它插件 / 行 / item / 无 subject 一律
+    // 返回 null）。内容只有共享的自动检查开关 + 一句去设置页的引导；
+    // 「检查更新」按钮不在这里重复 —— 插件管理器自带「更新」区块管那个。
+
+    function QuoteAskDetailSection(props) {
+      var subject = props && props.subject;
+      if (!subject || subject.kind !== "bundle") return null;
+      var pkg = subject.pkg;
+      if (!pkg || typeof pkg !== "object" || pkg.name !== PLUGIN) return null;
+
+      return h(
+        "section",
+        { className: "qa-det" },
+        h(
+          "div",
+          { className: "qa-det-head" },
+          h("h4", { className: "qa-det-title" }, t("选项", "Options"))
+        ),
+        h(AutoCheckRow),
+        h(
+          "p",
+          { className: "qa-det-hint" },
+          t(
+            "版本号与「检查更新」在 设置 →「引用追问」。",
+            "Version and “Check for updates” live in Settings → “Quote Ask”."
+          )
+        )
       );
     }
 
@@ -1699,6 +1941,27 @@ window.__ModuleLoader__.load({
       ".qa-set-btn{flex:none;display:inline-flex;align-items:center;gap:6px;margin-left:auto;padding:5px 12px;border:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.12));border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-secondary,#61666b);font-family:inherit;font-size:12px;line-height:18px;cursor:pointer;outline:none;transition:background-color .12s ease,color .12s ease}",
       ".qa-set-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.06));color:var(--dsw-alias-label-primary,inherit)}",
       ".qa-set-btn:disabled{color:var(--dsw-alias-label-tertiary,#8a8f98);cursor:default}",
+      // ---- 自动检查更新开关（设置页卡片内 + 插件详情页共用同一行组件）----
+      // 行布局对齐宿主设置行（DeveloperToolsRow）：左文案右开关、垂直居中；窄列时文案折行不溢出。
+      ".qa-set-prefwrap{margin-top:10px;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.1))}",
+      ".qa-set-pref{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;min-width:0}",
+      ".qa-set-pref-text{flex:1 1 auto;min-width:0}",
+      ".qa-set-pref-label{color:var(--dsw-alias-label-primary,inherit);font-size:13px;line-height:20px;overflow-wrap:anywhere}",
+      ".qa-set-pref-desc{margin-top:2px;color:var(--dsw-alias-label-tertiary,#8a8f98);font-size:12px;line-height:18px;overflow-wrap:anywhere}",
+      // 开关：button[role=switch]，轨道 38×22、旋钮 18（对齐宿主 Switch 的比例）。
+      // off 轨道用 border-l2，on 轨道用主按钮填充色；焦点环与页面其它控件一致。
+      ".qa-set-switch{position:relative;box-sizing:border-box;display:inline-block;flex:none;width:38px;height:22px;margin:0 0 0 auto;padding:0;border:0;border-radius:999px;background:transparent;cursor:pointer;outline:none;-webkit-appearance:none;appearance:none}",
+      ".qa-set-switch-track{position:absolute;inset:0;display:block;border-radius:999px;background:var(--dsw-alias-border-l2,#d3d8df);transition:background-color .15s ease}",
+      ".qa-set-switch-track::after{content:\"\";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:var(--dsw-alias-bg-base,#fff);box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .15s ease}",
+      ".qa-set-switch[aria-checked=true] .qa-set-switch-track{background:var(--dsw-alias-button-primary-fill,var(--dsw-alias-brand-primary,#4d6bfe))}",
+      ".qa-set-switch[aria-checked=true] .qa-set-switch-track::after{transform:translateX(16px)}",
+      ".qa-set-switch:hover[aria-checked=false] .qa-set-switch-track{background:var(--dsw-alias-border-l3,var(--dsw-alias-border-l2,#d3d8df))}",
+      ".qa-set-switch:focus-visible{outline:2px solid var(--dsw-alias-state-info-primary,#4a7dd6);outline-offset:2px;border-radius:999px}",
+      // ---- 插件详情页小节：标题风格对齐详情页其它小节（h4，14px/500），gap 12px ----
+      ".qa-det{display:flex;flex-direction:column;gap:12px;min-width:0}",
+      ".qa-det-head{display:flex;align-items:baseline;gap:10px}",
+      ".qa-det-title{margin:0;color:var(--dsw-alias-label-primary,inherit);font-size:14px;font-weight:500;line-height:20px}",
+      ".qa-det-hint{margin:0;color:var(--dsw-alias-label-tertiary,#8a8f98);font-size:12px;line-height:18px;overflow-wrap:anywhere}",
     ].join("");
 
     // ---- 装配 -------------------------------------------------------------------
@@ -1741,8 +2004,18 @@ window.__ModuleLoader__.load({
         );
       });
 
+      // 插件详情页（插件管理器）里的选项小节：只在 dsh-quote-ask 自己的 bundle 详情页渲染
+      //（组件内部按 subject.kind / pkg.name 把关，其它页面一律返回 null）。
+      slots.inject("plugins.detail.section", function () {
+        return slots.register(
+          { name: "plugins.detail.section", id: "quote-ask-options", order: 40 },
+          QuoteAskDetailSection
+        );
+      });
+
       console.log("[quote-ask] client ready");
-      // 启动时静默检查一次更新：有未过期缓存就直接用；没有 window.fetch（如冒烟测试的 jsdom）时什么都不发。
+      // 启动时静默检查一次更新：受自动检查偏好控制——关闭时不请求；开启时当天已查过就用缓存，
+      // 跨天（或当天还没查过）才请求；没有 window.fetch（如冒烟测试的 jsdom）时什么都不发。
       try {
         updateStore.auto();
       } catch (e) {
@@ -1779,8 +2052,10 @@ window.__ModuleLoader__.load({
           /* ignore */
         }
       },
+      autoCheckPrefs: autoCheckPrefs,
+      sameLocalDay: sameLocalDay,
       UPDATE_CACHE_KEY: UPDATE_CACHE_KEY,
-      UPDATE_CACHE_TTL: UPDATE_CACHE_TTL,
+      UPDATE_AUTO_KEY: UPDATE_AUTO_KEY,
     };
     return module.exports;
   },
