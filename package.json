@@ -5,16 +5,28 @@
   "type": "module",
   "license": "MIT",
   "keywords": ["deepseek-harness", "dsh", "plugin", "quote", "annotation", "selection"],
+  "homepage": "https://github.com/myplugin/dsh-quote-ask#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/myplugin/dsh-quote-ask"
+  },
+  "engines": {
+    "dsh": ">=0.1.5 <0.5.0"
+  },
   "main": "src/index.js",
   "scripts": {
     "check": "node tools/check.mjs",
     "deps": "node tools/check.mjs --deps-only"
   },
+  "files": ["src", "cordis.patch.yml"],
   "exports": {
     ".": "./src/index.js",
     "./client": "./src/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/"
   },
   "dsh": {
     "bundle": {

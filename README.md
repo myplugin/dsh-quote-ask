@@ -103,7 +103,8 @@ Web 端和桌面客户端都能加载：客户端用独立的 `desktop` profile�
 - **tag 约定**：`v` + SemVer，例如 `v0.2.0`（不带 `v` 的写法也识别；`latest`、`test` 这类
   非 semver tag 忽略）。本地是正式版时忽略带 `-beta` 等后缀的预发布 tag；本地本身是预发布版时
   才参与比较。发版流程：改 `package.json` 的 `version` → `git tag vX.Y.Z && git push origin vX.Y.Z`
-  （需要的话再在 Gitee 建同名 release）。只推一个更高的 tag、不建 release 也能被发现。
+  （需要的话再在 Gitee 建同名 release）→ `npm publish` 发布到 npm。只推 tag 不发布 npm，只有本插件
+  自己的 Gitee 检查能发现；dsh 宿主与 dshmarket 的版本检查看的是 npm registry。
 - 设置页状态六种：`尚未检查更新` / `正在检查更新…` / `发现新版本 vX.Y.Z`（带详情链接）/
   `已是最新版本` / `暂无发布版本` / `检查更新失败`。
 
@@ -132,6 +133,8 @@ node tools/install.mjs --verify             # 只做静态校验，不安装
 node tools/install.mjs --profile web
 # 等价的手动命令（link 模式：源码在你手上，改完硬刷新即可）：
 dsh plugin --profile web add D:/Code/dsh-plugins/dsh-quote-ask
+# 从 npm 安装（新版本发布 24 小时内可能要写确切版本号，如 dsh-quote-ask@0.1.0）：
+dsh plugin --profile web add dsh-quote-ask
 # 或从远程装：
 dsh plugin --profile web add git+ssh://git@gitee.com/xplugins/dsh-quote-ask.git
 # 卸载：
@@ -150,7 +153,7 @@ dsh plugin --profile web remove dsh-quote-ask
 
 两种安装方式，任选其一：
 
-1. **应用内（推荐）**：桌面客户端侧边栏「插件」→「添加插件」→ 填本目录的**绝对路径**（如 `D:/Code/dsh-plugins/dsh-quote-ask`）→ 安装。
+1. **应用内（推荐）**：桌面客户端侧边栏「插件」→「添加插件」→ 填本目录的**绝对路径**（如 `D:/Code/dsh-plugins/dsh-quote-ask`）或 npm 包名 `dsh-quote-ask` → 安装。
 2. **命令行**：
 
 ```sh
