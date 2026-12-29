@@ -76,38 +76,6 @@ Web 端和桌面客户端都能加载：客户端用独立的 `desktop` profile�
 - **宽度对齐**：dock 宽度按 `min(100% - 2*side-clearance, card-max-width)` 算，和输入框卡片严格同宽
   （预览里 700/900/1100/1500 四档实测差值 0）。
 
-## 设置页与更新检查
-
-入口有两处（同一个「自动检查更新」开关复用同一组件）：
-
-- **设置 →「引用追问」**：版本徽标、自动检查开关、更新状态与「检查更新」按钮。
-- **插件 → dsh-quote-ask 详情页**（`plugins.detail.section`）：一个「选项」小节，放同一个
-  「自动检查更新」开关；版本号和「检查更新」仍在设置页。
-
-行为：
-
-- **版本号**：`src/client.js` 里的 `PLUGIN_VERSION` 必须与 `package.json` 的 `version` 一致，
-  `node tools/check.mjs` 会直接断言；不一致就失败。宿主半保持空实现，版本不走接口。
-- **自动检查更新**：设置页里的开关（默认**开启**，持久化在 `localStorage` key
-  `dsh-quote-ask:auto-check:v1`，值 `on` / `off`）。
-  - 开启：按**本地日历日**「每天首次打开时检查一次」——当天已成功查过就用缓存不发请求；
-    跨天后的首次打开才自动查。
-  - 关闭：启动时不再自动查，只能用「检查更新」按钮手动查；已缓存的结果仍会显示。
-- **缓存**：成功结果存 `localStorage`（key `dsh-quote-ask:update-check:v1`）；失败不缓存；
-  缓存不再按 24 小时过期。
-- **手动检查**：「检查更新」按钮始终强制请求，忽略开关与缓存。**只提示、不自动安装**。
-- **数据源**：浏览器直连 Gitee API（`Access-Control-Allow-Origin: *`），并行请求
-  `releases` 与 `tags`，取 semver 最高的候选：同版本优先 release（链接到发布页，带 release
-  名称）；只有 tag 时链接到 tag 页（`/tree/<tag>`）；两边都没有 → 「暂无发布版本」。
-  单边请求失败而另一边有候选 → 仍用可用的一边；两边都失败/无法确认 → 「检查更新失败」+ 原因。
-- **tag 约定**：`v` + SemVer，例如 `v0.2.0`（不带 `v` 的写法也识别；`latest`、`test` 这类
-  非 semver tag 忽略）。本地是正式版时忽略带 `-beta` 等后缀的预发布 tag；本地本身是预发布版时
-  才参与比较。发版流程：改 `package.json` 的 `version` → `git tag vX.Y.Z && git push origin vX.Y.Z`
-  （需要的话再在 Gitee 建同名 release）→ `npm publish` 发布到 npm。只推 tag 不发布 npm，只有本插件
-  自己的 Gitee 检查能发现；dsh 宿主与 dshmarket 的版本检查看的是 npm registry。
-- 设置页状态六种：`尚未检查更新` / `正在检查更新…` / `发现新版本 vX.Y.Z`（带详情链接）/
-  `已是最新版本` / `暂无发布版本` / `检查更新失败`。
-
 ## 安装
 
 两个 profile 互不影响，可以只装一个，也可以都装：
@@ -211,6 +179,8 @@ node test/preview.mjs         # 单独生成预览页（深/浅两套主题，�
 # 单独跑测试/预览需要临时依赖：QUOTEASK_TEST_DEPS=%LOCALAPPDATA%/Temp/dsh-plugin-deps
 # （react 18.3.1 + react-dom 18.3.1 + jsdom；`node tools/check.mjs --deps-only` 可单独准备依赖）
 ```
+
+发版：改 `package.json` 的 `version` → 打 tag 并推送（Gitee / GitHub）→ `npm publish`；宿主与 dshmarket 的版本检查看 npm registry。
 
 截图见 `test/shots/preview-light.png` / `preview-dark.png`。
 
