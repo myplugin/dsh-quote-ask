@@ -1,6 +1,6 @@
 {
   "name": "dsh-quote-ask",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "选中 AI 回复里的文字 → 针对这一段写追问 → 可连续选多段、各写各的 → 随主消息一次性发出。纯前端，宿主半为空实现。",
   "type": "module",
   "license": "MIT",

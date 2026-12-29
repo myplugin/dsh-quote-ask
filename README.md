@@ -101,7 +101,7 @@ node tools/install.mjs --verify             # 只做静态校验，不安装
 node tools/install.mjs --profile web
 # 等价的手动命令（link 模式：源码在你手上，改完硬刷新即可）：
 dsh plugin --profile web add D:/Code/dsh-plugins/dsh-quote-ask
-# 从 npm 安装（新版本发布 24 小时内可能要写确切版本号，如 dsh-quote-ask@0.1.0）：
+# 从 npm 安装（新版本发布 24 小时内可能要写确切版本号，如 dsh-quote-ask@0.1.1）：
 dsh plugin --profile web add dsh-quote-ask
 # 或从远程装：
 dsh plugin --profile web add git+ssh://git@gitee.com/xplugins/dsh-quote-ask.git
